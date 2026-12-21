@@ -1,1 +1,19 @@
 @import "tailwindcss";
+
+/* Hides the scrollbar on horizontally-scrollable rows (e.g. the top-nav
+   module buttons on mobile) without disabling scroll itself. */
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { scrollbar-width: none; }
+
+/* Strip native increment/decrement spinners from number inputs globally.
+   The app almost never wants them. Opt back in per-input with class
+   "spinner" if needed. */
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}

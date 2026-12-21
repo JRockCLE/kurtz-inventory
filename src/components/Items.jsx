@@ -1,6 +1,12 @@
-import { useState, useEffect, useMemo, useCallback, Fragment } from "react";
-import { useLocalItems, qry, fetchItemsForNeeds, countItemOrderRefs } from "../lib/hooks";
+import { useState, useEffect, useMemo, useCallback, useRef, Fragment } from "react";
+import {
+  useLocalItems, qry, fetchItemsForNeeds, countItemOrderRefs,
+  addItemLocation, removeItemLocation, setPrimaryLocation,
+  addItemStoreLocation, removeItemStoreLocation, setPrimaryStoreLocation,
+  searchLocations, searchStockRoomLocations,
+} from "../lib/hooks";
 import { fmt$, fmtDate, compareLocation, prefixColorClass } from "../lib/helpers";
+import SearchSelect from "./SearchSelect";
 
 // Measure text width using an offscreen canvas
 const _canvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
@@ -172,7 +178,7 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
     if (!items.length) { setLocMap({}); setSrLocMap({}); return; }
     const ids = items.map(i => i.id).join(",");
     qry("local_item_locations", {
-      select: "local_item_id,location,is_primary,sort_order",
+      select: "id,local_item_id,location,is_primary,sort_order",
       filters: `local_item_id=in.(${ids})`,
       order: "sort_order.asc,is_primary.desc,location.asc",
     }).then(locs => {
@@ -185,7 +191,7 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
     }).catch(() => setLocMap({}));
 
     qry("local_item_store_locations", {
-      select: "local_item_id,location,is_primary,sort_order",
+      select: "id,local_item_id,location,is_primary,sort_order",
       filters: `local_item_id=in.(${ids})`,
       order: "sort_order.asc,is_primary.desc,location.asc",
     }).then(locs => {
@@ -202,22 +208,24 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
 
   return (
     <div className="flex flex-col h-full">
-      <div className="bg-white border-b border-stone-200 px-4 py-3 print:hidden">
-        <div className="flex items-center justify-between mb-2">
-          <h2 className="text-lg font-bold text-stone-800">Items</h2>
-          <div className="flex items-center gap-3">
-            <span className="text-xs text-stone-400">
+      <div className="bg-white border-b border-stone-200 px-3 py-1.5 md:px-4 md:py-3 print:hidden">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 md:gap-2 mb-1.5 md:mb-2">
+          <div className="flex items-baseline gap-2 md:gap-3 min-w-0">
+            <h2 className="text-base md:text-lg font-bold text-stone-800">Items</h2>
+            <span className="text-[11px] md:text-xs text-stone-400 whitespace-nowrap">
               {total.toLocaleString()} items{totalPages > 1 && ` • Page ${page + 1} of ${totalPages.toLocaleString()}`}
             </span>
+          </div>
+          <div className="flex items-center gap-1.5 md:gap-2 flex-wrap">
             {onAdd && (
               <button onClick={onAdd}
-                className="px-3 py-1.5 bg-amber-600 text-white rounded-lg text-sm font-bold hover:bg-amber-700">
+                className="px-2.5 py-1 md:px-3 md:py-1.5 bg-amber-600 text-white rounded-lg text-xs md:text-sm font-bold hover:bg-amber-700">
                 + Add Item
               </button>
             )}
             <div className="relative">
               <button onClick={() => setShowPrintMenu(!showPrintMenu)} disabled={printLoading}
-                className="px-3 py-1.5 bg-stone-100 text-stone-700 rounded-lg text-sm hover:bg-stone-200 disabled:opacity-50">
+                className="px-2.5 py-1 md:px-3 md:py-1.5 bg-stone-100 text-stone-700 rounded-lg text-xs md:text-sm hover:bg-stone-200 disabled:opacity-50">
                 {printLoading ? "Loading..." : "Print Item List"}
               </button>
               {showPrintMenu && (
@@ -247,14 +255,14 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-3">
-          <div className="relative max-w-md flex-1">
+        <div className="flex items-center gap-2 md:gap-3 flex-wrap">
+          <div className="relative w-full md:max-w-md md:flex-1">
             <span className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400 text-sm">🔍</span>
             <input type="text" placeholder="Search by name, UPC, or manufacturer…" value={searchInput}
               onChange={e => handleSearch(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 border border-stone-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
+              className="w-full pl-9 pr-3 py-1.5 md:py-2 border border-stone-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 md:gap-1.5 flex-wrap">
             {[
               { v: null, label: "All", active: "bg-stone-700 text-white" },
               { v: "dry", label: "Dry", active: "bg-amber-600 text-white" },
@@ -262,7 +270,7 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
               { v: "freezer", label: "Freezer", active: "bg-green-600 text-white" },
             ].map(c => (
               <button key={c.label} onClick={() => { setProductType(c.v); setPage(0); }}
-                className={`px-3 py-1.5 rounded-full text-xs font-bold uppercase tracking-wide transition-colors ${productType === c.v ? c.active : "bg-stone-100 text-stone-600 hover:bg-stone-200"}`}>
+                className={`px-2.5 py-1 md:px-3 md:py-1.5 rounded-full text-[11px] md:text-xs font-bold uppercase tracking-wide transition-colors ${productType === c.v ? c.active : "bg-stone-100 text-stone-600 hover:bg-stone-200"}`}>
                 {c.label}
               </button>
             ))}
@@ -330,48 +338,36 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
                     <td className="px-3 py-1.5 text-xs text-stone-500 border-r border-stone-100">{(item.ref_unit_cd && unitMap[item.ref_unit_cd]) || "—"}</td>
                     <td className="px-3 py-1.5 text-xs text-stone-500 truncate">{(item.dept_id && deptMap[item.dept_id]) || "—"}</td>
                     <td className="px-3 py-1.5 text-xs text-stone-500 truncate border-r border-stone-100">{(item.category_id && catMap[item.category_id]) || "—"}</td>
-                    {(() => {
-                      const locs = locMap[item.id];
-                      const labels = locs?.length
-                        ? locs.map(l => l.location)
-                        : (item.warehouse_location ? [item.warehouse_location] : []);
-                      return (
-                        <td className="px-3 py-1.5" title={labels.join(" ")}>
-                          <div className="text-xs font-medium truncate max-w-[88px]">
-                            {labels.length === 0 ? "—" : (
-                              <span className="inline-flex gap-2">
-                                {labels.map((l, k) => <span key={k} className={prefixColorClass(l)}>{l}</span>)}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                      );
-                    })()}
-                    {(() => {
-                      const srLocs = srLocMap[item.id];
-                      const labels = srLocs?.length
-                        ? srLocs.map(l => l.location)
-                        : (item.store_location ? [item.store_location] : []);
-                      return (
-                        <td className="px-3 py-1.5 border-r border-stone-100" title={labels.join(" ")}>
-                          <div className="text-xs font-medium truncate max-w-[88px]">
-                            {labels.length === 0 ? "—" : (
-                              <span className="inline-flex gap-2 text-stone-600">
-                                {labels.map((l, k) => <span key={k}>{l}</span>)}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                      );
-                    })()}
-                    <td className="px-3 py-1.5 text-center text-stone-600 tabular-nums text-xs">{item.retail_price ? fmt$(item.retail_price) : "—"}</td>
+                    <td className="px-3 py-1.5" onClick={e => e.stopPropagation()}>
+                      <LocationsCell item={item} scope="warehouse"
+                        locs={locMap[item.id]}
+                        onChange={() => setLocalTick(t => t + 1)} />
+                    </td>
+                    <td className="px-3 py-1.5 border-r border-stone-100" onClick={e => e.stopPropagation()}>
+                      <LocationsCell item={item} scope="store"
+                        locs={srLocMap[item.id]}
+                        onChange={() => setLocalTick(t => t + 1)} />
+                    </td>
+                    <td className="px-3 py-1.5 text-center text-stone-600 tabular-nums text-xs" onClick={e => e.stopPropagation()}>
+                      <InlinePrice value={item.retail_price}
+                        onSave={async (v) => {
+                          await qry("local_items", { update: { retail_price: v }, match: { id: item.id } });
+                          setLocalTick(t => t + 1);
+                        }} />
+                    </td>
                     <td className={`px-3 py-1.5 text-center font-bold tabular-nums ${isLow ? "text-red-600" : qty > 0 ? "text-stone-700" : "text-stone-300"}`}>
                       <div className="leading-tight">{qty || "—"}</div>
                       {units != null && (
                         <div className="text-[10px] font-normal text-stone-400 leading-tight">{units} un</div>
                       )}
                     </td>
-                    <td className={`px-3 py-1.5 text-center text-[11px] tabular-nums border-r border-stone-100 ${isExpired ? "text-red-600 font-bold" : "text-stone-500"}`}>{fmtDate(item.expiration_date)}</td>
+                    <td className={`px-3 py-1.5 text-center text-[11px] tabular-nums border-r border-stone-100 ${isExpired ? "text-red-600 font-bold" : "text-stone-500"}`} onClick={e => e.stopPropagation()}>
+                      <InlineDate value={item.expiration_date}
+                        onSave={async (v) => {
+                          await qry("local_items", { update: { expiration_date: v || null }, match: { id: item.id } });
+                          setLocalTick(t => t + 1);
+                        }} />
+                    </td>
                     <td className="px-2 py-1.5 text-center">
                       <button onClick={(e) => handleDelete(e, item)} className="text-stone-300 hover:text-red-500 transition-colors text-xs" title="Remove">✕</button>
                     </td>
@@ -572,6 +568,237 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
               </div>
             ));
           })()}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Inline cell editors ──────────────────────────────────────────────
+// All three editors share the pattern: click → edit → Enter/blur saves,
+// Esc cancels, parent gets notified so the row can re-fetch. Clicks inside
+// these are stop-propagated by the wrapping <td> so they don't open the
+// full row modal.
+
+function InlinePrice({ value, onSave }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const inputRef = useRef(null);
+
+  useEffect(() => { if (editing) setTimeout(() => inputRef.current?.focus(), 0); }, [editing]);
+
+  const commit = async () => {
+    const trimmed = draft.trim();
+    const num = trimmed === "" ? null : parseFloat(trimmed);
+    const prev = value ?? null;
+    if (num !== prev && !(trimmed === "" && prev == null)) {
+      setSaving(true);
+      try { await onSave(num); } catch { /* keep editing on failure */ setSaving(false); return; }
+      setSaving(false);
+    }
+    setEditing(false);
+  };
+
+  if (!editing) {
+    return (
+      <button type="button" onClick={() => { setDraft(value != null ? String(value) : ""); setEditing(true); }}
+        className="w-full px-1 py-0.5 rounded hover:bg-amber-50 text-stone-600 tabular-nums">
+        {value ? fmt$(value) : <span className="text-stone-300">—</span>}
+      </button>
+    );
+  }
+  return (
+    <input ref={inputRef} type="number" step="0.01" inputMode="decimal"
+      value={draft} onChange={e => setDraft(e.target.value)}
+      onFocus={e => e.target.select()}
+      onKeyDown={e => {
+        if (e.key === "Enter") { e.preventDefault(); commit(); }
+        else if (e.key === "Escape") { e.preventDefault(); setEditing(false); }
+      }}
+      onBlur={commit}
+      disabled={saving}
+      className="w-20 px-1 py-0.5 border border-amber-400 rounded text-xs tabular-nums text-center focus:outline-none focus:ring-1 focus:ring-amber-500" />
+  );
+}
+
+function InlineDate({ value, onSave }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const inputRef = useRef(null);
+
+  useEffect(() => { if (editing) setTimeout(() => inputRef.current?.focus(), 0); }, [editing]);
+
+  const commit = async (next = draft) => {
+    const normalized = next ? next : null;
+    const prev = value ? new Date(value).toISOString().slice(0, 10) : null;
+    if (normalized !== prev) {
+      setSaving(true);
+      try { await onSave(normalized); } catch { setSaving(false); return; }
+      setSaving(false);
+    }
+    setEditing(false);
+  };
+
+  if (!editing) {
+    return (
+      <button type="button" onClick={() => {
+        setDraft(value ? new Date(value).toISOString().slice(0, 10) : "");
+        setEditing(true);
+      }}
+        className="w-full px-1 py-0.5 rounded hover:bg-amber-50 tabular-nums">
+        {value ? fmtDate(value) : <span className="text-stone-300">—</span>}
+      </button>
+    );
+  }
+  return (
+    <input ref={inputRef} type="date"
+      value={draft}
+      onChange={e => { setDraft(e.target.value); }}
+      onKeyDown={e => {
+        if (e.key === "Enter") { e.preventDefault(); commit(); }
+        else if (e.key === "Escape") { e.preventDefault(); setEditing(false); }
+      }}
+      onBlur={() => commit()}
+      disabled={saving}
+      className="w-28 px-1 py-0.5 border border-amber-400 rounded text-[11px] tabular-nums focus:outline-none focus:ring-1 focus:ring-amber-500" />
+  );
+}
+
+function LocationsCell({ item, scope, locs, onChange }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const popRef = useRef(null);
+
+  const isWh = scope === "warehouse";
+  const search = isWh ? searchLocations : (typed => searchStockRoomLocations(typed));
+  const add = isWh ? addItemLocation : addItemStoreLocation;
+  const remove = isWh ? removeItemLocation : removeItemStoreLocation;
+  const setPrimary = isWh ? setPrimaryLocation : setPrimaryStoreLocation;
+  const cachedField = isWh ? "warehouse_location" : "store_location";
+  const cachedValue = item[cachedField];
+
+  // Normalize — prefer per-item rows, fall back to the cached single string
+  // on local_items (so items that predate the chip table still display).
+  const list = locs?.length
+    ? locs
+    : (cachedValue ? [{ id: null, location: cachedValue, is_primary: true }] : []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e) => { if (!popRef.current?.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [open]);
+
+  const refreshCached = async () => {
+    // Keep local_items.{warehouse,store}_location in sync with the primary
+    // row — a bunch of existing views (printouts, search dropdowns) read
+    // the cached string directly.
+    const rows = await qry(isWh ? "local_item_locations" : "local_item_store_locations", {
+      select: "location,is_primary",
+      filters: `local_item_id=eq.${item.id}`,
+      order: "is_primary.desc,sort_order.asc",
+      limit: 1,
+    });
+    const primary = rows?.[0]?.location || null;
+    await qry("local_items", { update: { [cachedField]: primary }, match: { id: item.id } });
+  };
+
+  const handleAdd = async (loc) => {
+    if (!loc) return;
+    setBusy(true);
+    try {
+      const hadAny = list.length > 0;
+      await add(item.id, loc, !hadAny);
+      await refreshCached();
+      onChange?.();
+    } catch { /* duplicate — ignore */ }
+    setBusy(false);
+  };
+
+  const handleRemove = async (rowId) => {
+    if (rowId == null) return;
+    setBusy(true);
+    try {
+      await remove(rowId);
+      await refreshCached();
+      onChange?.();
+    } catch {}
+    setBusy(false);
+  };
+
+  const handleSetPrimary = async (rowId) => {
+    if (rowId == null) return;
+    setBusy(true);
+    try {
+      await setPrimary(rowId);
+      await refreshCached();
+      onChange?.();
+    } catch {}
+    setBusy(false);
+  };
+
+  return (
+    <div className="relative" ref={popRef}>
+      <button type="button" onClick={() => setOpen(o => !o)}
+        className="w-full text-left px-1 py-0.5 rounded hover:bg-amber-50"
+        title={list.map(l => l.location).join(" ")}>
+        <div className="text-xs font-medium truncate max-w-[88px]">
+          {list.length === 0 ? <span className="text-stone-300">—</span> : (
+            <span className="inline-flex gap-2">
+              {list.map((l, k) => (
+                <span key={k} className={isWh ? prefixColorClass(l.location) : "text-stone-600"}>
+                  {l.location}
+                </span>
+              ))}
+            </span>
+          )}
+        </div>
+      </button>
+
+      {open && (
+        <div className="absolute left-0 top-full mt-1 z-50 w-64 bg-white border border-stone-200 rounded-lg shadow-xl p-2 space-y-2">
+          <div className="text-[10px] font-bold text-stone-400 uppercase tracking-wider px-1">
+            {isWh ? "Warehouse Locations" : "Stock Room Locations"}
+          </div>
+
+          {list.length > 0 ? (
+            <div className="flex flex-wrap gap-1">
+              {list.map((l) => (
+                <div key={l.id ?? l.location}
+                  className={`group flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full border text-xs ${
+                    l.is_primary ? "bg-amber-100 border-amber-300 text-amber-900 font-bold" : "bg-stone-100 border-stone-200 text-stone-700"
+                  }`}>
+                  <button type="button" disabled={busy || l.id == null || l.is_primary}
+                    onClick={() => handleSetPrimary(l.id)}
+                    title={l.is_primary ? "Primary" : "Set as primary"}
+                    className="disabled:cursor-default">
+                    {l.location}
+                  </button>
+                  <button type="button" disabled={busy || l.id == null}
+                    onClick={() => handleRemove(l.id)}
+                    title="Remove"
+                    className="w-4 h-4 flex items-center justify-center rounded-full text-stone-400 hover:text-red-600 hover:bg-white disabled:opacity-30">
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="text-[11px] text-stone-400 px-1">No locations assigned.</div>
+          )}
+
+          <div>
+            <SearchSelect value="" displayValue=""
+              fetchOptions={search}
+              onSelect={(v) => handleAdd(v)}
+              placeholder={isWh ? "Add warehouse location…" : "Add stock room location…"} />
+          </div>
+          <div className="text-[10px] text-stone-400 px-1">
+            Tap a chip to set as primary. × to remove.
+          </div>
         </div>
       )}
     </div>

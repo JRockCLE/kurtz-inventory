@@ -140,6 +140,10 @@ export default function MobileReceive() {
   const handleScan = async (upcOverride) => {
     const upc = (upcOverride || barcode).trim();
     if (!upc) return;
+    // Dismiss the soft keypad so the form is visible below. Focus is
+    // restored by resetForm → focusScan after save, which the hardware
+    // scanner on the TC520K relies on to receive the next trigger pull.
+    barcodeRef.current?.blur();
     setStatus({ type: "checking", upc, message: "Looking up..." });
 
     try {
@@ -417,6 +421,7 @@ export default function MobileReceive() {
             <input ref={barcodeRef} type="text" inputMode="numeric"
               value={barcode} onChange={e => setBarcode(e.target.value)}
               onKeyDown={handleBarcodeKeyDown}
+              onFocus={e => e.target.select()}
               placeholder="Scan or type barcode…"
               autoFocus
               className="flex-1 min-w-0 px-4 py-3 border-2 border-amber-500 rounded-xl text-lg font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-amber-500" />
@@ -430,6 +435,7 @@ export default function MobileReceive() {
           <div className="relative">
             <input ref={barcodeRef} type="text"
               value={barcode} onChange={e => setBarcode(e.target.value)}
+              onFocus={e => e.target.select()}
               placeholder="Search name, mfg, or UPC…"
               autoFocus
               className="w-full px-4 py-3 border-2 border-amber-500 rounded-xl text-base focus:outline-none focus:ring-2 focus:ring-amber-500" />
@@ -522,28 +528,22 @@ export default function MobileReceive() {
         {/* Known item form */}
         {hasForm && (
           <div className="px-3 pt-3 space-y-4">
-            {/* Location */}
+            <Field label="Qty (cases)">
+              <QtyStepper value={qty} onChange={setQty} />
+            </Field>
+
+            <Field label="Expiration">
+              <input type="date" value={expDate}
+                onChange={e => setExpDate(e.target.value)}
+                className={inputCls} />
+            </Field>
+
             <Field label="Warehouse Location">
               <SearchSelect value={location} displayValue={location}
                 fetchOptions={searchLocations}
                 onSelect={(v) => setLocation(v || "")}
                 placeholder="Type or select location…" />
             </Field>
-
-            {/* Qty + Exp */}
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Qty (cases)">
-                <input type="number" inputMode="numeric" value={qty}
-                  onChange={e => setQty(e.target.value)}
-                  placeholder="1"
-                  className={inputCls} />
-              </Field>
-              <Field label="Expiration">
-                <input type="date" value={expDate}
-                  onChange={e => setExpDate(e.target.value)}
-                  className={inputCls} />
-              </Field>
-            </div>
 
             {/* Photos */}
             <Field label="Photos (optional)">
@@ -559,26 +559,22 @@ export default function MobileReceive() {
               Not in system — this will be queued for processing. Photos help identify it later.
             </div>
 
+            <Field label="Qty (cases)">
+              <QtyStepper value={qty} onChange={setQty} />
+            </Field>
+
+            <Field label="Expiration">
+              <input type="date" value={expDate}
+                onChange={e => setExpDate(e.target.value)}
+                className={inputCls} />
+            </Field>
+
             <Field label="Warehouse Location">
               <SearchSelect value={location} displayValue={location}
                 fetchOptions={searchLocations}
                 onSelect={(v) => setLocation(v || "")}
                 placeholder="Type or select location…" />
             </Field>
-
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Qty (cases)">
-                <input type="number" inputMode="numeric" value={qty}
-                  onChange={e => setQty(e.target.value)}
-                  placeholder="1"
-                  className={inputCls} />
-              </Field>
-              <Field label="Expiration">
-                <input type="date" value={expDate}
-                  onChange={e => setExpDate(e.target.value)}
-                  className={inputCls} />
-              </Field>
-            </div>
 
             <Field label="Photos">
               <PhotoRow photos={photos} onAdd={() => photoInputRef.current?.click()} onRemove={removePhoto} tone="amber" />
@@ -652,6 +648,36 @@ function Field({ label, children }) {
     <div>
       <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wide mb-1.5">{label}</label>
       {children}
+    </div>
+  );
+}
+
+function QtyStepper({ value, onChange, min = 0 }) {
+  const parse = (v) => {
+    const n = parseInt(v);
+    return Number.isFinite(n) ? n : 0;
+  };
+  const bump = (delta) => {
+    const next = Math.max(min, parse(value) + delta);
+    onChange(String(next));
+  };
+  return (
+    <div className="flex items-stretch gap-2">
+      <button type="button" onClick={() => bump(-1)}
+        aria-label="Decrease quantity"
+        className="w-16 h-14 rounded-xl bg-stone-100 text-stone-700 text-3xl font-bold active:bg-stone-200 flex items-center justify-center">
+        −
+      </button>
+      <input type="number" inputMode="numeric" value={value}
+        onChange={e => onChange(e.target.value.replace(/[^\d]/g, ""))}
+        onFocus={e => e.target.select()}
+        placeholder="0"
+        className="flex-1 min-w-0 h-14 px-3 border border-stone-300 rounded-xl text-center text-2xl font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500" />
+      <button type="button" onClick={() => bump(1)}
+        aria-label="Increase quantity"
+        className="w-16 h-14 rounded-xl bg-amber-600 text-white text-3xl font-bold active:bg-amber-700 flex items-center justify-center">
+        +
+      </button>
     </div>
   );
 }

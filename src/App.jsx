@@ -160,7 +160,11 @@ function DesktopApp() {
   const handleAddItem  = () => { setEditItem(null); setShowEditModal(true); };
   const handleEditSave = () => { setShowEditModal(false); setEditItem(null); setItemsRefresh(t => t + 1); data.refresh(); };
 
-  if (data.loading) {
+  // Only show the full-screen loader on a true cold start. Subsequent
+  // data.refresh() calls (e.g. after saving an item) would otherwise
+  // unmount the entire subtree and reset things like Items' page state
+  // and scroll position.
+  if (data.loading && !data.categories.length) {
     return (
       <div className="h-screen flex items-center justify-center bg-stone-100">
         <div className="text-center">
@@ -174,28 +178,46 @@ function DesktopApp() {
   return (
     <div className="h-screen flex flex-col bg-stone-100 print:bg-white print:h-auto">
       {/* ─── Top nav ─── */}
-      {/* Grid with three equal-width columns so the module bar always sits at
-          the true viewport center regardless of brand or Settings width. */}
-      <div className="bg-stone-800 text-white grid grid-cols-3 items-center print:hidden">
-        {/* Left: brand */}
-        <div className="flex items-center gap-3 px-4 py-1 self-stretch">
-          {companyLogo ? (
-            <img src={companyLogo} alt="Logo" className="h-14 w-auto object-contain shrink-0" />
-          ) : (
-            <span className="text-lg">🏪</span>
-          )}
-          <span className="font-bold text-sm tracking-wide">INVENTORY MANAGEMENT</span>
+      {/* Desktop (xl+): single row — flex layout so the nav buttons take
+          only the space they need, and the brand text truncates if things
+          get tight (rather than the buttons getting clipped by neighboring
+          fixed columns).
+          Below xl: stacks into two rows — brand/settings on top, scrollable
+          module buttons below — so nothing overlaps regardless of width. */}
+      <div className="bg-stone-800 text-white flex flex-col xl:flex-row xl:items-center print:hidden">
+        {/* Brand — left side on desktop, top row on narrow/tablet */}
+        <div className="flex items-center justify-between xl:justify-start gap-3 px-3 xl:px-4 py-1 self-stretch xl:flex-1 xl:min-w-0">
+          <div className="flex items-center gap-2 xl:gap-3 min-w-0">
+            {companyLogo ? (
+              <img src={companyLogo} alt="Logo" className="h-10 xl:h-14 w-auto object-contain shrink-0" />
+            ) : (
+              <span className="text-lg">🏪</span>
+            )}
+            <span className="font-bold text-xs xl:text-sm tracking-wide truncate">INVENTORY MANAGEMENT</span>
+          </div>
+          <div className="xl:hidden flex items-center gap-3 shrink-0">
+            <a href="#m"
+              className="text-[11px] font-semibold text-stone-300 hover:text-white underline underline-offset-2 whitespace-nowrap">
+              Mobile view
+            </a>
+            <button onClick={() => setSettingsOpen(true)}
+              className="text-[11px] font-semibold text-stone-100 px-2 py-1 rounded hover:bg-stone-700"
+              title="Settings">
+              ⚙
+            </button>
+          </div>
         </div>
 
-        {/* Center: module buttons */}
-        <div className="flex justify-center">
+        {/* Module buttons — horizontally scrollable on narrow screens so they
+            never overlap neighbors; sized to content on desktop. */}
+        <div className="flex overflow-x-auto no-scrollbar border-t border-stone-700 xl:border-t-0 xl:shrink-0">
           {MODULES.filter(m => !m.hidden).map(m => {
             const active = m.id === module;
             const badge = m.id === "pick-lists" ? pendingCount : 0;
             return (
               <button key={m.id}
                 onClick={() => goto(m.id)}
-                className={`px-4 py-2.5 text-sm font-semibold flex items-center gap-1.5 border-b-2 transition-colors whitespace-nowrap ${
+                className={`px-3 xl:px-4 py-2.5 text-xs xl:text-sm font-semibold flex items-center gap-1.5 border-b-2 transition-colors whitespace-nowrap ${
                   active ? "border-amber-500 text-amber-400 bg-stone-700" : "border-transparent text-stone-100 hover:text-white hover:bg-stone-700/50"
                 }`}>
                 <span>{m.label}</span>
@@ -205,8 +227,8 @@ function DesktopApp() {
           })}
         </div>
 
-        {/* Right: settings */}
-        <div className="flex justify-end self-stretch">
+        {/* Settings — right side on desktop, inline icon on narrow row 1 */}
+        <div className="hidden xl:flex justify-end self-stretch xl:flex-1 xl:min-w-0">
           <button onClick={() => setSettingsOpen(true)}
             className="px-4 py-2.5 text-sm font-semibold text-stone-100 hover:text-white hover:bg-stone-700/50 transition-colors"
             title="Settings">
@@ -216,11 +238,19 @@ function DesktopApp() {
       </div>
 
       {/* ─── Body: sidebar + content ─── */}
-      <div className="flex-1 flex overflow-hidden print:block">
+      <div className="flex-1 flex overflow-hidden print:block relative">
+        {/* Click-off backdrop when sidebar is expanded on mobile */}
+        {!sidebarCollapsed && (
+          <div className="md:hidden fixed inset-0 bg-black/30 z-20"
+            onClick={() => setSidebarCollapsed(true)} />
+        )}
         {/* Sidebar. Collapsed = narrow rail with a » to expand. Expanded =
-            full width with a « in the header to collapse. */}
+            full width with a « in the header to collapse. On mobile the
+            expanded state overlays the content instead of pushing it. */}
         <div className={`bg-white border-r border-stone-200 flex flex-col transition-[width] duration-150 shrink-0 print:hidden ${
-          sidebarCollapsed ? "w-9" : "w-56"
+          sidebarCollapsed
+            ? "w-9"
+            : "w-56 absolute md:relative inset-y-0 left-0 z-30 shadow-xl md:shadow-none"
         }`}>
           <button onClick={() => setSidebarCollapsed(c => !c)}
             title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
