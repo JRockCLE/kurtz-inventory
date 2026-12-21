@@ -541,6 +541,51 @@ export async function searchStockRoomLocations(typed, scope = "backroom") {
   return data.map(l => ({ value: l.label, label: l.label + (l.notes ? `  —  ${l.notes}` : "") }));
 }
 
+// ─── Local item fuzzy search (mobile receive) ───
+// Matches on name, UPC, or manufacturer name (resolved via posbe.Vendor).
+// Returns a lightweight shape — just enough for a search dropdown; tapping
+// a result in the UI should still route through the normal UPC lookup so
+// every save path stays identical to a scan.
+export async function searchLocalItems(typed, limit = 15) {
+  const term = (typed || "").trim();
+  if (term.length < 2) return [];
+
+  // Resolve vendor IDs whose name matches the term, so we can OR mfg_id in.
+  let mfgPart = "";
+  try {
+    const res = await fetch(
+      `${SB_URL}/rest/v1/Vendor?Vendor_Name_TX=ilike.*${encodeURIComponent(term)}*&Activ_YN=eq.Y&select=Vendor_ID&limit=50`,
+      { headers: sbH("posbe") }
+    );
+    if (res.ok) {
+      const vendors = await res.json();
+      if (vendors.length) mfgPart = `,mfg_id.in.(${vendors.map(v => v.Vendor_ID).join(",")})`;
+    }
+  } catch { /* no mfg clause */ }
+
+  const orClause = `or=(name.ilike.*${encodeURIComponent(term)}*,upc.ilike.*${encodeURIComponent(term)}*${mfgPart})`;
+  const items = await qry("local_items", {
+    select: "id,name,size,upc,mfg_id,warehouse_location,default_photo",
+    filters: `${orClause}&active_yn=eq.Y`,
+    order: "name.asc",
+    limit,
+  });
+
+  // Resolve mfg names for display.
+  const mfgIds = [...new Set(items.map(i => i.mfg_id).filter(Boolean))];
+  if (mfgIds.length) {
+    try {
+      const mfgs = await fetch(
+        `${SB_URL}/rest/v1/Vendor?Vendor_ID=in.(${mfgIds.join(",")})&select=Vendor_ID,Vendor_Name_TX`,
+        { headers: sbH("posbe") }
+      ).then(r => r.json());
+      const mfgMap = Object.fromEntries(mfgs.map(m => [String(m.Vendor_ID), m.Vendor_Name_TX]));
+      items.forEach(i => { i._mfg_name = mfgMap[String(i.mfg_id)] || ""; });
+    } catch {}
+  }
+  return items;
+}
+
 // ─── Location fuzzy search ───
 export async function searchLocations(typed) {
   const filter = typed ? `label=ilike.*${typed}*&` : "";

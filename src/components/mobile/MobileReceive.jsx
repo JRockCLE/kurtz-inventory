@@ -5,6 +5,7 @@ import {
   lookupBarcode,
   addItemLocation,
   searchLocations,
+  searchLocalItems,
   uploadPhoto,
 } from "../../lib/hooks";
 import SearchSelect from "../SearchSelect";
@@ -29,13 +30,16 @@ const STATUS_TONES = {
 export default function MobileReceive() {
   const barcodeRef = useRef(null);
   const photoInputRef = useRef(null);
+  const searchDebounceRef = useRef(null);
 
+  const [mode, setMode] = useState("scan");     // "scan" | "search"
   const [barcode, setBarcode] = useState("");
+  const [searchResults, setSearchResults] = useState([]);
+  const [searching, setSearching] = useState(false);
   const [status, setStatus] = useState(null);   // { type, item, upc, message }
   const [location, setLocation] = useState("");
+  const [qty, setQty] = useState("");
   const [expDate, setExpDate] = useState("");
-  const [caseSize, setCaseSize] = useState("");
-  const [productType, setProductType] = useState("dry");
   const [photos, setPhotos] = useState([]);
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
@@ -51,15 +55,24 @@ export default function MobileReceive() {
 
   const resetForm = useCallback(() => {
     setBarcode("");
+    setSearchResults([]);
     setStatus(null);
     setLocation("");
+    setQty("");
     setExpDate("");
-    setCaseSize("");
-    setProductType("dry");
     setPhotos([]);
     setNotes("");
     focusScan();
   }, [focusScan]);
+
+  const switchMode = (next) => {
+    if (next === mode) return;
+    setMode(next);
+    setBarcode("");
+    setSearchResults([]);
+    setStatus(null);
+    focusScan();
+  };
 
   const showToast = (message, tone = "green") => {
     setToast({ message, tone });
@@ -76,14 +89,12 @@ export default function MobileReceive() {
       const existing = await checkBarcodeInSystem(upc);
       if (existing.length > 0) {
         const item = existing[0];
-        setProductType(item.product_type || "dry");
         setStatus({ type: "found", item, upc, message: item.name });
         return;
       }
 
       const posbe = await lookupBarcode(upc);
       if (posbe) {
-        setProductType("dry");
         setStatus({
           type: "created",
           item: { _pending: true, _posbe: posbe, name: posbe.name, product_type: "dry" },
@@ -104,6 +115,33 @@ export default function MobileReceive() {
     if (e.key === "Enter") { e.preventDefault(); handleScan(); }
   };
 
+  // Debounced keyword search. Only runs in search mode and only while no
+  // item has been resolved yet — once a status card is up, the input is
+  // frozen so the user can fill the form.
+  useEffect(() => {
+    if (mode !== "search") return;
+    if (status) return;
+    const term = barcode.trim();
+    clearTimeout(searchDebounceRef.current);
+    if (term.length < 2) { setSearchResults([]); setSearching(false); return; }
+    setSearching(true);
+    searchDebounceRef.current = setTimeout(async () => {
+      try {
+        const results = await searchLocalItems(term);
+        setSearchResults(results);
+      } catch { setSearchResults([]); }
+      setSearching(false);
+    }, 200);
+    return () => clearTimeout(searchDebounceRef.current);
+  }, [barcode, mode, status]);
+
+  const pickSearchResult = (item) => {
+    // Route through the same scan path so the save logic is identical.
+    setSearchResults([]);
+    setBarcode(item.upc || "");
+    handleScan(item.upc);
+  };
+
   // ─── Photo capture ─────────────────────────────────────────────────
   const handlePhotoCapture = (e) => {
     const files = Array.from(e.target.files || []);
@@ -120,12 +158,15 @@ export default function MobileReceive() {
   };
 
   // ─── Save paths ─────────────────────────────────────────────────────
-  // Known item (either in our system or new from StoreLIVE).
+  // Known item (either in our system or new from StoreLIVE). Qty (cases
+  // received) adds to cases_on_hand for an existing item, or seeds it
+  // for a brand-new one from StoreLIVE.
   const saveKnownItem = async () => {
     if (!status?.item) return;
     setSaving(true);
     try {
       const trimmedLoc = location?.trim();
+      const qtyNum = qty ? parseInt(qty) : 0;
 
       const photoUrls = [];
       for (const p of photos) {
@@ -153,10 +194,9 @@ export default function MobileReceive() {
             sync_status: "local",
             created_by: "MobileReceive",
             active_yn: "Y",
-            cases_on_hand: 0,
-            product_type: productType || "dry",
+            cases_on_hand: qtyNum,
+            product_type: "dry",
             expiration_date: expDate || null,
-            case_size: caseSize ? parseInt(caseSize) : null,
             warehouse_location: trimmedLoc || null,
             photos: photoUrls,
             default_photo: photoUrls[0] || null,
@@ -177,8 +217,9 @@ export default function MobileReceive() {
           if (isFirst) itemUpdate.warehouse_location = trimmedLoc;
         }
         if (expDate) itemUpdate.expiration_date = expDate;
-        if (caseSize) itemUpdate.case_size = parseInt(caseSize);
-        if (productType && productType !== status.item.product_type) itemUpdate.product_type = productType;
+        if (qtyNum > 0) {
+          itemUpdate.cases_on_hand = (status.item.cases_on_hand || 0) + qtyNum;
+        }
 
         if (photoUrls.length > 0) {
           try {
@@ -200,6 +241,7 @@ export default function MobileReceive() {
       setLog(prev => [{
         name: status.item.name, upc: status.upc,
         location: location?.trim() || "—",
+        qty: qtyNum || null,
         type: status.item._pending ? "created" : (location?.trim() ? "assigned" : "updated"),
         time: new Date(),
       }, ...prev].slice(0, 20));
@@ -222,12 +264,14 @@ export default function MobileReceive() {
         photoUrls.push(url);
       }
 
+      const qtyNum = qty ? parseInt(qty) : null;
+
       await qry("unprocessed_items", {
         insert: {
           upc: status.upc,
           warehouse_location: location || null,
           expiration_date: expDate && expDate.trim() ? expDate : null,
-          case_size: caseSize ? parseInt(caseSize) : null,
+          cases_received: qtyNum,
           photos: photoUrls,
           notes: notes.trim() || null,
         },
@@ -235,7 +279,7 @@ export default function MobileReceive() {
 
       setLog(prev => [{
         name: `UPC ${status.upc}`, upc: status.upc,
-        location: location || "—", type: "unprocessed",
+        location: location || "—", qty: qtyNum, type: "unprocessed",
         photos: photoUrls.length, time: new Date(),
       }, ...prev].slice(0, 20));
       showToast("Queued for processing", "amber");
@@ -264,14 +308,71 @@ export default function MobileReceive() {
         </div>
       )}
 
-      {/* Sticky scan bar */}
-      <div className="sticky top-0 bg-white border-b border-stone-200 px-3 py-2 z-20">
-        <input ref={barcodeRef} type="text" inputMode="numeric"
-          value={barcode} onChange={e => setBarcode(e.target.value)}
-          onKeyDown={handleBarcodeKeyDown}
-          placeholder="Scan or type barcode…"
-          autoFocus
-          className="w-full px-4 py-3 border-2 border-amber-500 rounded-xl text-lg font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-amber-500" />
+      {/* Sticky scan / search bar */}
+      <div className="sticky top-0 bg-white border-b border-stone-200 px-3 py-2 z-20 space-y-2">
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" onClick={() => switchMode("scan")}
+            className={`py-2 rounded-xl text-sm font-bold transition-colors ${
+              mode === "scan" ? "bg-amber-600 text-white" : "bg-stone-100 text-stone-700 active:bg-stone-200"
+            }`}>
+            📷 Barcode Scan
+          </button>
+          <button type="button" onClick={() => switchMode("search")}
+            className={`py-2 rounded-xl text-sm font-bold transition-colors ${
+              mode === "search" ? "bg-amber-600 text-white" : "bg-stone-100 text-stone-700 active:bg-stone-200"
+            }`}>
+            🔍 Search
+          </button>
+        </div>
+
+        {mode === "scan" ? (
+          <input ref={barcodeRef} type="text" inputMode="numeric"
+            value={barcode} onChange={e => setBarcode(e.target.value)}
+            onKeyDown={handleBarcodeKeyDown}
+            placeholder="Scan or type barcode…"
+            autoFocus
+            className="w-full px-4 py-3 border-2 border-amber-500 rounded-xl text-lg font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-amber-500" />
+        ) : (
+          <div className="relative">
+            <input ref={barcodeRef} type="text"
+              value={barcode} onChange={e => setBarcode(e.target.value)}
+              placeholder="Search name, mfg, or UPC…"
+              autoFocus
+              className="w-full px-4 py-3 border-2 border-amber-500 rounded-xl text-base focus:outline-none focus:ring-2 focus:ring-amber-500" />
+            {/* Results dropdown — anchored under the input, scrollable */}
+            {!status && barcode.trim().length >= 2 && (
+              <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-stone-200 rounded-xl shadow-lg max-h-[60vh] overflow-auto z-30">
+                {searching && (
+                  <div className="px-3 py-3 text-xs text-stone-400">Searching…</div>
+                )}
+                {!searching && searchResults.length === 0 && (
+                  <div className="px-3 py-3 text-xs text-stone-400">No matches. Try a different term.</div>
+                )}
+                {!searching && searchResults.map(item => (
+                  <button key={item.id} type="button" onClick={() => pickSearchResult(item)}
+                    className="w-full text-left px-3 py-2.5 border-b border-stone-100 last:border-b-0 active:bg-amber-50 flex items-center gap-3">
+                    {item.default_photo ? (
+                      <img src={item.default_photo} alt="" className="w-10 h-10 object-cover rounded-lg shrink-0" />
+                    ) : (
+                      <div className="w-10 h-10 rounded-lg bg-stone-100 shrink-0" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-semibold text-stone-800 truncate">{item.name}</div>
+                      <div className="text-[11px] text-stone-500 truncate">
+                        {[item._mfg_name, item.size, item.upc].filter(Boolean).join(" · ")}
+                      </div>
+                    </div>
+                    {item.warehouse_location && (
+                      <span className="font-mono text-[11px] font-bold text-amber-700 shrink-0">
+                        {item.warehouse_location}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Hidden photo file input */}
@@ -281,10 +382,14 @@ export default function MobileReceive() {
       {/* Body */}
       <div className="flex-1 overflow-auto pb-32">
         {/* Idle state */}
-        {!status && (
+        {!status && barcode.trim().length < 2 && (
           <div className="p-6 text-center text-stone-400">
             <div className="text-5xl mb-3">📥</div>
-            <p className="text-sm">Pull the scanner trigger — or type a barcode above and press Enter.</p>
+            <p className="text-sm">
+              {mode === "scan"
+                ? "Pull the scanner trigger — or type a barcode above and press Enter."
+                : "Type at least 2 characters to search by name, manufacturer, or UPC."}
+            </p>
           </div>
         )}
 
@@ -303,6 +408,18 @@ export default function MobileReceive() {
                 <div className="text-base font-bold text-stone-800 break-words">{status.message || status.upc}</div>
                 <div className="text-xs text-stone-500 font-mono mt-0.5">UPC {status.upc}</div>
                 {status.item?.size && <div className="text-xs text-stone-500 mt-0.5">{status.item.size}</div>}
+                {status.type === "found" && status.item && (() => {
+                  const onHand = status.item.cases_on_hand || 0;
+                  const cs = status.item.case_size;
+                  const units = onHand > 0 && cs ? onHand * cs : null;
+                  return (
+                    <div className="text-xs text-stone-600 mt-1.5">
+                      <span className="font-semibold">On hand:</span>{" "}
+                      {onHand} {onHand === 1 ? "case" : "cases"}
+                      {units != null && <span className="text-stone-400"> ({units} units)</span>}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -311,38 +428,20 @@ export default function MobileReceive() {
         {/* Known item form */}
         {hasForm && (
           <div className="px-3 pt-3 space-y-4">
-            {/* Type */}
-            <Field label="Type">
-              <div className="grid grid-cols-3 gap-2">
-                {[
-                  { v: "dry",     label: "Dry",     active: "bg-amber-600" },
-                  { v: "cooler",  label: "Cooler",  active: "bg-blue-600" },
-                  { v: "freezer", label: "Freezer", active: "bg-green-600" },
-                ].map(o => (
-                  <button key={o.v} type="button" onClick={() => setProductType(o.v)}
-                    className={`py-3 rounded-xl text-sm font-bold transition-colors ${
-                      productType === o.v ? `${o.active} text-white` : "bg-stone-100 text-stone-700 active:bg-stone-200"
-                    }`}>
-                    {o.label}
-                  </button>
-                ))}
-              </div>
-            </Field>
-
             {/* Location */}
-            <Field label="Location">
+            <Field label="Warehouse Location">
               <SearchSelect value={location} displayValue={location}
                 fetchOptions={searchLocations}
                 onSelect={(v) => setLocation(v || "")}
                 placeholder="Type or select location…" />
             </Field>
 
-            {/* Units/Case + Exp */}
+            {/* Qty + Exp */}
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Units / Case">
-                <input type="number" inputMode="numeric" value={caseSize}
-                  onChange={e => setCaseSize(e.target.value)}
-                  placeholder="12"
+              <Field label="Qty (cases)">
+                <input type="number" inputMode="numeric" value={qty}
+                  onChange={e => setQty(e.target.value)}
+                  placeholder="1"
                   className={inputCls} />
               </Field>
               <Field label="Expiration">
@@ -353,24 +452,20 @@ export default function MobileReceive() {
             </div>
 
             {/* Photos */}
-            <Field label="Photos">
+            <Field label="Photos (optional)">
               <PhotoRow photos={photos} onAdd={() => photoInputRef.current?.click()} onRemove={removePhoto} />
             </Field>
           </div>
         )}
 
-        {/* Unknown item form */}
+        {/* Unknown item form — same fields as known, saves to Unprocessed */}
         {notFound && (
           <div className="px-3 pt-3 space-y-4">
             <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-              Take at least one photo so this product can be added to the system later.
+              Not in system — this will be queued for processing. Photos help identify it later.
             </div>
 
-            <Field label="Photos">
-              <PhotoRow photos={photos} onAdd={() => photoInputRef.current?.click()} onRemove={removePhoto} tone="amber" />
-            </Field>
-
-            <Field label="Location (optional)">
+            <Field label="Warehouse Location">
               <SearchSelect value={location} displayValue={location}
                 fetchOptions={searchLocations}
                 onSelect={(v) => setLocation(v || "")}
@@ -378,10 +473,10 @@ export default function MobileReceive() {
             </Field>
 
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Units / Case">
-                <input type="number" inputMode="numeric" value={caseSize}
-                  onChange={e => setCaseSize(e.target.value)}
-                  placeholder="12"
+              <Field label="Qty (cases)">
+                <input type="number" inputMode="numeric" value={qty}
+                  onChange={e => setQty(e.target.value)}
+                  placeholder="1"
                   className={inputCls} />
               </Field>
               <Field label="Expiration">
@@ -390,6 +485,10 @@ export default function MobileReceive() {
                   className={inputCls} />
               </Field>
             </div>
+
+            <Field label="Photos">
+              <PhotoRow photos={photos} onAdd={() => photoInputRef.current?.click()} onRemove={removePhoto} tone="amber" />
+            </Field>
 
             <Field label="Notes (optional)">
               <input type="text" value={notes} onChange={e => setNotes(e.target.value)}
@@ -414,6 +513,9 @@ export default function MobileReceive() {
                        entry.type === "assigned" ? "location assigned" : "updated"}
                     </div>
                   </div>
+                  {entry.qty ? (
+                    <span className="font-mono font-bold text-stone-700 shrink-0">×{entry.qty}</span>
+                  ) : null}
                   <span className="font-mono font-bold text-amber-700 shrink-0">{entry.location}</span>
                 </div>
               ))}
@@ -436,7 +538,7 @@ export default function MobileReceive() {
             </button>
           )}
           {notFound && (
-            <button onClick={saveUnprocessed} disabled={saving || photos.length === 0}
+            <button onClick={saveUnprocessed} disabled={saving}
               className="flex-1 py-3 bg-amber-600 text-white rounded-xl text-base font-bold active:bg-amber-700 disabled:opacity-50">
               {saving ? "Saving…" : "Queue for Processing"}
             </button>

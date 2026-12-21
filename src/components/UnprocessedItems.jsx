@@ -127,7 +127,7 @@ export default function UnprocessedItems() {
           sync_status: "local",
           created_by: "Unprocessed",
           active_yn: "Y",
-          cases_on_hand: 0,
+          cases_on_hand: current.cases_received || 0,
         },
       });
 

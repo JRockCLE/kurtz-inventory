@@ -311,6 +311,7 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
               items.map((item, i) => {
                 const qty = item.cases_on_hand || 0;
                 const isLow = qty > 0 && qty <= 5;
+                const units = qty > 0 && item.case_size ? qty * item.case_size : null;
                 const isExpired = item.expiration_date && new Date(item.expiration_date) < new Date();
                 const mfgRaw = item._mfg_name || vendorMap[item.mfg_id] || "—";
                 const mfgShort = mfgRaw.length > 16 ? mfgRaw.slice(0, 14) + "…" : mfgRaw;
@@ -364,7 +365,12 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
                       );
                     })()}
                     <td className="px-3 py-1.5 text-center text-stone-600 tabular-nums text-xs">{item.retail_price ? fmt$(item.retail_price) : "—"}</td>
-                    <td className={`px-3 py-1.5 text-center font-bold tabular-nums ${isLow ? "text-red-600" : qty > 0 ? "text-stone-700" : "text-stone-300"}`}>{qty || "—"}</td>
+                    <td className={`px-3 py-1.5 text-center font-bold tabular-nums ${isLow ? "text-red-600" : qty > 0 ? "text-stone-700" : "text-stone-300"}`}>
+                      <div className="leading-tight">{qty || "—"}</div>
+                      {units != null && (
+                        <div className="text-[10px] font-normal text-stone-400 leading-tight">{units} un</div>
+                      )}
+                    </td>
                     <td className={`px-3 py-1.5 text-center text-[11px] tabular-nums border-r border-stone-100 ${isExpired ? "text-red-600 font-bold" : "text-stone-500"}`}>{fmtDate(item.expiration_date)}</td>
                     <td className="px-2 py-1.5 text-center">
                       <button onClick={(e) => handleDelete(e, item)} className="text-stone-300 hover:text-red-500 transition-colors text-xs" title="Remove">✕</button>
