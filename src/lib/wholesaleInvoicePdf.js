@@ -175,6 +175,10 @@ export async function generateWholesaleInvoice(orderId) {
     pdf.setLineWidth(0.5);
     pdf.line(M, y - 2, pageW - M, y - 2);
     y += 4;
+    // Restore normal weight so continuation pages don't render the body in
+    // bold (page 1 was fine only because the body loop set normal right
+    // after the first drawHeader call — later pages had no such reset).
+    pdf.setFont("helvetica", "normal");
   };
 
   drawHeader();

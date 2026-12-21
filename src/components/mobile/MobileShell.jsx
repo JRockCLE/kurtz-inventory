@@ -1,5 +1,7 @@
 import { useState, useEffect } from "react";
 import MobileReceive from "./MobileReceive";
+import MobileLookup from "./MobileLookup";
+import MobileWholesale from "./MobileWholesale";
 
 // ─── Mobile shell ─────────────────────────────────────────────────────
 // Dashboard-first mobile UI. Lives at `#m` / `#m/<screen>` and
@@ -9,11 +11,12 @@ import MobileReceive from "./MobileReceive";
 // swap the <Placeholder> renders for real components as they're built.
 
 const TILES = [
-  { id: "receive",     label: "Receive Items",     emoji: "📥", desc: "Scan & assign locations" },
-  { id: "locations",   label: "Assign Locations",  emoji: "📍", desc: "Items needing a spot" },
-  { id: "unprocessed", label: "Unprocessed Queue", emoji: "📸", desc: "Review scanned unknowns" },
-  { id: "count",       label: "Inventory Count",   emoji: "🔢", desc: "Cycle count / recount" },
-  { id: "lookup",      label: "Lookup Item",       emoji: "🔍", desc: "Scan to view details" },
+  { id: "receive",     label: "Receive Items",           emoji: "📥", desc: "Scan & assign locations" },
+  { id: "lookup",      label: "Lookup / Update Items",   emoji: "🔍", desc: "Scan to view and edit details" },
+  { id: "wholesale",   label: "Create Wholesale Order",  emoji: "🧾", desc: "Pick customer, scan items, save" },
+  { id: "locations",   label: "Assign Locations",        emoji: "📍", desc: "Items needing a spot" },
+  { id: "unprocessed", label: "Unprocessed Queue",       emoji: "📸", desc: "Review scanned unknowns" },
+  { id: "count",       label: "Inventory Count",         emoji: "🔢", desc: "Cycle count / recount" },
 ];
 
 function parseMobileHash() {
@@ -101,7 +104,10 @@ function TaskScreen({ screen, onBack }) {
       </div>
 
       <div className="flex-1 overflow-hidden">
-        {screen === "receive" ? <MobileReceive /> : <Placeholder screen={screen} />}
+        {screen === "receive"   && <MobileReceive />}
+        {screen === "lookup"    && <MobileLookup />}
+        {screen === "wholesale" && <MobileWholesale />}
+        {!["receive", "lookup", "wholesale"].includes(screen) && <Placeholder screen={screen} />}
       </div>
     </>
   );

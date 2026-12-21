@@ -602,21 +602,30 @@ function InlinePrice({ value, onSave }) {
 
   if (!editing) {
     return (
-      <button type="button" onClick={() => { setDraft(value != null ? String(value) : ""); setEditing(true); }}
+      <button type="button"
+        onClick={() => {
+          setDraft(value != null && Number.isFinite(Number(value)) ? Number(value).toFixed(2) : "");
+          setEditing(true);
+        }}
         className="w-full px-1 py-0.5 rounded hover:bg-amber-50 text-stone-600 tabular-nums">
         {value ? fmt$(value) : <span className="text-stone-300">—</span>}
       </button>
     );
   }
+  const formatDraft = () => {
+    if (draft === "" || draft == null) return;
+    const n = Number(draft);
+    if (Number.isFinite(n)) setDraft(n.toFixed(2));
+  };
   return (
     <input ref={inputRef} type="number" step="0.01" inputMode="decimal"
       value={draft} onChange={e => setDraft(e.target.value)}
       onFocus={e => e.target.select()}
       onKeyDown={e => {
-        if (e.key === "Enter") { e.preventDefault(); commit(); }
+        if (e.key === "Enter") { e.preventDefault(); formatDraft(); commit(); }
         else if (e.key === "Escape") { e.preventDefault(); setEditing(false); }
       }}
-      onBlur={commit}
+      onBlur={() => { formatDraft(); commit(); }}
       disabled={saving}
       className="w-20 px-1 py-0.5 border border-amber-400 rounded text-xs tabular-nums text-center focus:outline-none focus:ring-1 focus:ring-amber-500" />
   );
