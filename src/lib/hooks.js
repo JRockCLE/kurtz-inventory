@@ -590,7 +590,7 @@ export async function searchLocalItems(typed, limit = 15) {
 export async function searchLocations(typed) {
   const filter = typed ? `label=ilike.*${typed}*&` : "";
   const data = await qry("warehouse_locations", {
-    select: "id,label,section,aisle",
+    select: "id,label",
     filters: `${filter}active_yn=eq.Y`,
     limit: 100,
   });
@@ -605,6 +605,5 @@ export async function searchLocations(typed) {
     const [pa, ra] = split(a.label), [pb, rb] = split(b.label);
     return pa.localeCompare(pb) || collator.compare(ra, rb);
   });
-  const ctx = (l) => [l.section, l.aisle].filter(Boolean).join(" / ");
-  return data.map(l => ({ value: l.label, label: l.label + (ctx(l) ? `  —  ${ctx(l)}` : "") }));
+  return data.map(l => ({ value: l.label, label: l.label }));
 }

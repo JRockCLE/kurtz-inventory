@@ -9,6 +9,9 @@ import {
   uploadPhoto,
 } from "../../lib/hooks";
 import SearchSelect from "../SearchSelect";
+import { Html5Qrcode } from "html5-qrcode";
+
+const SCANNER_DIV_ID = "mobile-receive-qr";
 
 // ─── Mobile Receive flow ──────────────────────────────────────────────
 // Mobile-tuned version of QuickAdd: scan → lookup → fill out details →
@@ -31,11 +34,15 @@ export default function MobileReceive() {
   const barcodeRef = useRef(null);
   const photoInputRef = useRef(null);
   const searchDebounceRef = useRef(null);
+  const scannerRef = useRef(null);
 
   const [mode, setMode] = useState("scan");     // "scan" | "search"
   const [barcode, setBarcode] = useState("");
   const [searchResults, setSearchResults] = useState([]);
   const [searching, setSearching] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [torch, setTorch] = useState(false);
+  const [cameraError, setCameraError] = useState(null);
   const [status, setStatus] = useState(null);   // { type, item, upc, message }
   const [location, setLocation] = useState("");
   const [qty, setQty] = useState("");
@@ -73,6 +80,56 @@ export default function MobileReceive() {
     setStatus(null);
     focusScan();
   };
+
+  // ─── Camera scanner (fallback for phones with no hardware scanner) ───
+  const stopScanner = useCallback(() => {
+    const scanner = scannerRef.current;
+    if (scanner) {
+      scanner.stop().then(() => { try { scanner.clear(); } catch {} }).catch(() => {});
+      scannerRef.current = null;
+    }
+    setCameraOpen(false);
+    setTorch(false);
+  }, []);
+
+  const startScanner = useCallback(() => {
+    setCameraError(null);
+    setCameraOpen(true);
+    // Defer so the scanner div is mounted before Html5Qrcode attaches.
+    setTimeout(() => {
+      const html5QrCode = new Html5Qrcode(SCANNER_DIV_ID);
+      scannerRef.current = html5QrCode;
+      html5QrCode.start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: { width: 280, height: 160 }, aspectRatio: 1.5 },
+        (decodedText) => {
+          const code = decodedText.trim();
+          stopScanner();
+          setBarcode(code);
+          handleScan(code);
+        },
+      ).catch((err) => {
+        setCameraError(err?.message || "Could not open camera");
+      });
+    }, 100);
+  }, [stopScanner]);
+
+  const toggleTorch = useCallback(async (on) => {
+    try {
+      const video = document.querySelector(`#${SCANNER_DIV_ID} video`);
+      const track = video?.srcObject?.getVideoTracks?.()[0];
+      if (!track) return;
+      await track.applyConstraints({ advanced: [{ torch: on }] });
+      setTorch(on);
+    } catch { /* torch not supported */ }
+  }, []);
+
+  // Clean up the camera if the user navigates away while it's open.
+  useEffect(() => () => {
+    if (scannerRef.current) {
+      scannerRef.current.stop().catch(() => {});
+    }
+  }, []);
 
   const showToast = (message, tone = "green") => {
     setToast({ message, tone });
@@ -297,6 +354,36 @@ export default function MobileReceive() {
 
   return (
     <div className="flex flex-col h-full relative">
+      {/* Camera overlay — fullscreen on top of everything */}
+      {cameraOpen && (
+        <div className="fixed inset-0 z-[100] bg-black flex flex-col">
+          <div className="px-3 py-2 flex items-center justify-between bg-black/70 text-white">
+            <button type="button" onClick={stopScanner}
+              className="px-3 py-2 rounded-lg bg-white/10 active:bg-white/20 text-sm font-semibold">
+              ✕ Cancel
+            </button>
+            <div className="text-sm font-semibold">Scan Barcode</div>
+            <button type="button" onClick={() => toggleTorch(!torch)}
+              className={`px-3 py-2 rounded-lg text-sm font-semibold ${torch ? "bg-yellow-400 text-yellow-900" : "bg-white/10 text-white active:bg-white/20"}`}>
+              {torch ? "Flash On" : "Flash"}
+            </button>
+          </div>
+          <div className="flex-1 relative overflow-hidden">
+            <div id={SCANNER_DIV_ID} className="w-full h-full [&_video]:w-full [&_video]:h-full [&_video]:object-cover" />
+            {cameraError && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center text-white">
+                <div className="text-4xl mb-2">📷</div>
+                <p className="text-sm text-stone-300">{cameraError}</p>
+                <p className="text-xs text-stone-400 mt-2">Grant camera permission in your browser, then try again.</p>
+              </div>
+            )}
+          </div>
+          <div className="px-4 py-3 text-center text-xs text-stone-300 bg-black/70">
+            Point the camera at a barcode — it will capture automatically.
+          </div>
+        </div>
+      )}
+
       {/* Toast */}
       {toast && (
         <div className={`fixed top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl shadow-lg text-sm font-bold text-white max-w-[90vw] ${
@@ -326,12 +413,19 @@ export default function MobileReceive() {
         </div>
 
         {mode === "scan" ? (
-          <input ref={barcodeRef} type="text" inputMode="numeric"
-            value={barcode} onChange={e => setBarcode(e.target.value)}
-            onKeyDown={handleBarcodeKeyDown}
-            placeholder="Scan or type barcode…"
-            autoFocus
-            className="w-full px-4 py-3 border-2 border-amber-500 rounded-xl text-lg font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-amber-500" />
+          <div className="flex gap-2">
+            <input ref={barcodeRef} type="text" inputMode="numeric"
+              value={barcode} onChange={e => setBarcode(e.target.value)}
+              onKeyDown={handleBarcodeKeyDown}
+              placeholder="Scan or type barcode…"
+              autoFocus
+              className="flex-1 min-w-0 px-4 py-3 border-2 border-amber-500 rounded-xl text-lg font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-amber-500" />
+            <button type="button" onClick={startScanner}
+              aria-label="Open camera to scan"
+              className="shrink-0 px-4 rounded-xl border-2 border-stone-300 bg-white text-2xl text-stone-600 active:bg-stone-100">
+              📷
+            </button>
+          </div>
         ) : (
           <div className="relative">
             <input ref={barcodeRef} type="text"
