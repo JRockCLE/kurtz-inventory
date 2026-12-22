@@ -297,6 +297,14 @@ function OrderBuilder({ customer, lines, setLines, onChangeCustomer, onSaved }) 
 
   const startScanner = useCallback(() => {
     setCameraError(null);
+    if (typeof window !== "undefined" && window.isSecureContext === false) {
+      setCameraOpen(true);
+      setCameraError(
+        `Camera needs HTTPS. You're on ${window.location.protocol}//${window.location.host}. ` +
+        `Open the app over HTTPS (e.g. a cloudflared tunnel) — or use the hardware scanner.`
+      );
+      return;
+    }
     setCameraOpen(true);
     setTimeout(() => {
       const html5QrCode = new Html5Qrcode(SCANNER_DIV_ID);
@@ -310,7 +318,16 @@ function OrderBuilder({ customer, lines, setLines, onChangeCustomer, onSaved }) 
           setBarcode(code);
           handleLookup(code);
         },
-      ).catch((err) => setCameraError(err?.message || "Could not open camera"));
+      ).catch((err) => {
+        const name = err?.name || "";
+        if (name === "NotAllowedError") {
+          setCameraError("Camera permission denied. Enable it in your browser's site settings and try again.");
+        } else if (name === "NotFoundError" || name === "OverconstrainedError") {
+          setCameraError("No camera found that matches the request.");
+        } else {
+          setCameraError(err?.message || "Could not open camera");
+        }
+      });
     }, 100);
   }, [stopScanner]);
 

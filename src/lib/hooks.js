@@ -152,7 +152,7 @@ export async function checkBarcodeInSystem(barcode) {
   if (!barcode || barcode.length < 3) return [];
   try {
     const items = await qry("local_items", {
-      select: "id,name,size,upc,warehouse_location,cases_on_hand,expiration_date,case_size,retail_price,mfg_id,cost,dept_id,category_id,sub_category_id,photos,default_photo,product_type",
+      select: "id,name,size,upc,warehouse_location,store_location,cases_on_hand,expiration_date,case_size,retail_price,mfg_id,cost,ref_unit_cd,dept_id,category_id,sub_category_id,photos,default_photo,product_type,notes,wholesale_markup_pct,wholesale_case_price,wholesale_unit_price",
       filters: `upc=eq.${encodeURIComponent(barcode)}&active_yn=eq.Y`,
       order: "name.asc",
       limit: 50,

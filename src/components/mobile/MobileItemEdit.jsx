@@ -7,7 +7,7 @@ import {
   addItemStoreLocation, removeItemStoreLocation, setPrimaryStoreLocation,
   checkBarcodeInSystem,
 } from "../../lib/hooks";
-import { imgUrl, fmt$ } from "../../lib/helpers";
+import { imgUrl, fmt$, prefixColorClass } from "../../lib/helpers";
 import SearchSelect from "../SearchSelect";
 
 // ─── MobileItemEdit ───────────────────────────────────────────────────
@@ -29,6 +29,7 @@ const TABS = [
 ];
 
 export default function MobileItemEdit({ item, onBack, onReloaded }) {
+  const [view, setView] = useState("overview");  // "overview" | "details"
   const [tab, setTab] = useState("info");
   const [draft, setDraft] = useState(() => toDraft(item));
   const [saving, setSaving] = useState(false);
@@ -112,40 +113,52 @@ export default function MobileItemEdit({ item, onBack, onReloaded }) {
           <div className="text-sm font-bold text-stone-800 truncate">{draft.name || "Untitled item"}</div>
           <div className="text-[11px] text-stone-400 font-mono truncate">UPC {item.upc || "—"}</div>
         </div>
-      </div>
-
-      {/* Tab bar */}
-      <div className="bg-white border-b border-stone-200 shrink-0 flex">
-        {TABS.map(t => (
-          <button key={t.id} onClick={() => setTab(t.id)}
-            className={`flex-1 py-2.5 text-xs font-semibold border-b-2 transition-colors ${
-              tab === t.id ? "border-amber-500 text-amber-700 bg-amber-50" : "border-transparent text-stone-500 active:bg-stone-50"
-            }`}>
-            <div className="text-base leading-none">{t.icon}</div>
-            <div className="mt-0.5">{t.label}</div>
+        {view === "details" && (
+          <button onClick={() => setView("overview")}
+            className="shrink-0 px-2.5 py-2 text-xs font-semibold text-amber-700 hover:text-amber-900 active:bg-amber-50 rounded-lg">
+            Overview
           </button>
-        ))}
+        )}
       </div>
 
-      {/* Body */}
-      <div className="flex-1 overflow-auto pb-24">
-        {tab === "info"    && <InfoTab draft={draft} set={set} />}
-        {tab === "pricing" && <PricingTab draft={draft} set={set} />}
-        {tab === "stock"   && <StockTab item={item} draft={draft} set={set} reload={reload} />}
-        {tab === "photos"  && <PhotosTab item={item} reload={reload} />}
-      </div>
+      {view === "overview" ? (
+        <OverviewView item={item} onSeeDetails={() => setView("details")} reload={reload} />
+      ) : (
+        <>
+          {/* Tab bar */}
+          <div className="bg-white border-b border-stone-200 shrink-0 flex">
+            {TABS.map(t => (
+              <button key={t.id} onClick={() => setTab(t.id)}
+                className={`flex-1 py-2.5 text-xs font-semibold border-b-2 transition-colors ${
+                  tab === t.id ? "border-amber-500 text-amber-700 bg-amber-50" : "border-transparent text-stone-500 active:bg-stone-50"
+                }`}>
+                <div className="text-base leading-none">{t.icon}</div>
+                <div className="mt-0.5">{t.label}</div>
+              </button>
+            ))}
+          </div>
 
-      {/* Sticky save */}
-      <div className="absolute bottom-0 left-0 right-0 bg-white border-t border-stone-200 px-3 py-3 flex gap-2 shadow-[0_-4px_12px_rgba(0,0,0,0.04)]">
-        <button onClick={() => setDraft(toDraft(item))} disabled={!dirty || saving}
-          className="px-4 py-3 bg-stone-100 text-stone-700 rounded-xl text-sm font-bold active:bg-stone-200 disabled:opacity-40">
-          Revert
-        </button>
-        <button onClick={handleSave} disabled={!dirty || saving}
-          className="flex-1 py-3 bg-green-600 text-white rounded-xl text-base font-bold active:bg-green-700 disabled:opacity-50">
-          {saving ? "Saving…" : dirty ? "Save Changes" : "No changes"}
-        </button>
-      </div>
+          {/* Body */}
+          <div className="flex-1 overflow-auto pb-24">
+            {tab === "info"    && <InfoTab draft={draft} set={set} />}
+            {tab === "pricing" && <PricingTab draft={draft} set={set} />}
+            {tab === "stock"   && <StockTab item={item} draft={draft} set={set} reload={reload} />}
+            {tab === "photos"  && <PhotosTab item={item} reload={reload} />}
+          </div>
+
+          {/* Sticky save */}
+          <div className="absolute bottom-0 left-0 right-0 bg-white border-t border-stone-200 px-3 py-3 flex gap-2 shadow-[0_-4px_12px_rgba(0,0,0,0.04)]">
+            <button onClick={() => setDraft(toDraft(item))} disabled={!dirty || saving}
+              className="px-4 py-3 bg-stone-100 text-stone-700 rounded-xl text-sm font-bold active:bg-stone-200 disabled:opacity-40">
+              Revert
+            </button>
+            <button onClick={handleSave} disabled={!dirty || saving}
+              className="flex-1 py-3 bg-green-600 text-white rounded-xl text-base font-bold active:bg-green-700 disabled:opacity-50">
+              {saving ? "Saving…" : dirty ? "Save Changes" : "No changes"}
+            </button>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -179,6 +192,224 @@ function toDraft(item) {
     cases_on_hand: item.cases_on_hand != null ? String(item.cases_on_hand) : "",
     expiration_date: item.expiration_date ? new Date(item.expiration_date).toISOString().slice(0, 10) : "",
   };
+}
+
+// ─── Overview (simplified read-only view) ─────────────────────────────
+
+function OverviewView({ item, onSeeDetails, reload }) {
+  const [srLocs, setSrLocs] = useState([]);
+  const [unitName, setUnitName] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef(null);
+
+  // Store locations aren't loaded by checkBarcodeInSystem, so fetch
+  // them here. Unit code → name resolves from posbe.Ref_Units.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const rows = await qry("local_item_store_locations", {
+          select: "location,is_primary,sort_order",
+          filters: `local_item_id=eq.${item.id}`,
+          order: "is_primary.desc,sort_order.asc,location.asc",
+        });
+        if (!cancelled) setSrLocs(rows || []);
+      } catch { if (!cancelled) setSrLocs([]); }
+    })();
+    return () => { cancelled = true; };
+  }, [item.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!item.ref_unit_cd) { setUnitName(""); return; }
+    (async () => {
+      try {
+        const rows = await qry("Ref_Units", {
+          schema: "posbe",
+          select: "Unit_Name_TX",
+          filters: `Unit_ID=eq.${item.ref_unit_cd}`,
+          limit: 1,
+        });
+        if (!cancelled) setUnitName(rows?.[0]?.Unit_Name_TX || "");
+      } catch { if (!cancelled) setUnitName(""); }
+    })();
+    return () => { cancelled = true; };
+  }, [item.ref_unit_cd]);
+
+  const whLocs = item._locations || [];
+  const sizeUnit = [item.size, unitName].filter(Boolean).join(" ");
+  const photos = item.photos || [];
+  const defaultPhoto = item.default_photo || photos[0] || null;
+  // Default photo first, then the rest. Cap at 4 so the row doesn't
+  // overflow on narrow phones; the full gallery lives in the Photos tab.
+  const thumbs = (defaultPhoto ? [defaultPhoto, ...photos.filter(p => p !== defaultPhoto)] : [])
+    .slice(0, 4);
+
+  const handleAddPhotos = async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (!files.length) return;
+    setUploading(true);
+    try {
+      const urls = [];
+      for (const f of files) {
+        const u = await uploadPhoto(f, item.upc);
+        urls.push(u);
+      }
+      const next = [...photos, ...urls];
+      await qry("local_items", {
+        update: { photos: next, default_photo: defaultPhoto || next[0] },
+        match: { id: item.id },
+      });
+      reload?.();
+    } catch {}
+    setUploading(false);
+    e.target.value = "";
+  };
+
+  return (
+    <div className="flex-1 flex flex-col min-h-0">
+      {/* Scrollable content — flex-1 so it takes the space, min-h-0 so
+          flex actually respects overflow instead of blowing the layout. */}
+      <div className="flex-1 overflow-auto min-h-0">
+        <div className="p-3 space-y-3">
+          {/* Identity block — mfg, name, size (big, prominent) */}
+          <div className="bg-white border border-stone-200 rounded-xl p-5">
+            <div className="text-sm font-bold text-stone-500 uppercase tracking-wider">
+              {item._mfg_name || "—"}
+            </div>
+            <div className="text-3xl font-black text-stone-800 leading-tight mt-1.5 break-words">
+              {item.name || "Untitled item"}
+            </div>
+            {sizeUnit && (
+              <div className="text-xl font-semibold text-stone-500 mt-1.5">{sizeUnit}</div>
+            )}
+          </div>
+
+          {/* Photos — actual thumbs only (no ghost placeholders) + add button */}
+          <input ref={fileRef} type="file" accept="image/*" capture="environment" multiple
+            className="hidden" onChange={handleAddPhotos} />
+          {thumbs.length > 0 ? (
+            <div className="bg-white border border-stone-200 rounded-xl p-3 flex items-center gap-2 overflow-x-auto no-scrollbar">
+              {thumbs.map(url => (
+                <div key={url} className="w-20 h-20 rounded-lg overflow-hidden border border-stone-200 shrink-0">
+                  <img src={imgUrl(url, { width: 200 })} alt="" className="w-full h-full object-cover" />
+                </div>
+              ))}
+              <button type="button" onClick={() => fileRef.current?.click()}
+                disabled={uploading}
+                className="w-20 h-20 rounded-lg border-2 border-dashed border-stone-300 flex flex-col items-center justify-center text-stone-400 active:bg-stone-50 disabled:opacity-50 shrink-0">
+                <span className="text-2xl leading-none">+</span>
+                <span className="text-[10px] mt-0.5">{uploading ? "…" : "Photo"}</span>
+              </button>
+            </div>
+          ) : (
+            <button type="button" onClick={() => fileRef.current?.click()}
+              disabled={uploading}
+              className="w-full py-2 bg-white border border-dashed border-stone-300 rounded-xl text-xs font-semibold text-stone-500 active:bg-stone-50 disabled:opacity-50">
+              {uploading ? "Uploading…" : "+ Add Photo"}
+            </button>
+          )}
+
+          {/* Cases on hand */}
+          <CasesCard cases={item.cases_on_hand} caseSize={item.case_size} />
+
+          {/* Locations */}
+          <div className="grid grid-cols-2 gap-3">
+            <LocationCard title="Warehouse" locs={whLocs} colorByPrefix />
+            <LocationCard title="Stock Room" locs={srLocs} />
+          </div>
+
+          {/* Prices */}
+          <div className="grid grid-cols-2 gap-3">
+            <PriceCard label="Retail Price" value={item.retail_price} tone="amber" />
+            <PriceCard label="Wholesale Case" value={item.wholesale_case_price} tone="stone" />
+          </div>
+        </div>
+      </div>
+
+      {/* See More Details — flex-column sibling (shrink-0) so it's
+          guaranteed visible at the bottom without scrolling, regardless
+          of content length or screen size. */}
+      <div className="shrink-0 bg-white border-t border-stone-200 px-3 py-3 shadow-[0_-4px_12px_rgba(0,0,0,0.04)]">
+        <button onClick={onSeeDetails}
+          className="w-full py-3 bg-stone-800 text-white rounded-xl text-base font-bold active:bg-stone-900">
+          See More / Edit →
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function LocationCard({ title, locs, colorByPrefix }) {
+  // Sort primary first, then the rest. Matches the pick-list row style —
+  // one big bold location on top, smaller additional ones underneath.
+  const ordered = [...locs].sort((a, b) => Number(!!b.is_primary) - Number(!!a.is_primary));
+  const primary = ordered[0];
+  const rest = ordered.slice(1);
+  // Warehouse locations carry a dry/cooler/freezer dept via the prefix
+  // (none / C- / F-). Stock room locations don't follow that convention,
+  // so they stay neutral stone.
+  const colorFor = (label) => colorByPrefix ? prefixColorClass(label) : "text-stone-700";
+
+  return (
+    <div className="bg-white border border-stone-200 rounded-xl p-3">
+      <div className="text-[10px] font-bold text-stone-400 uppercase tracking-wider mb-2">{title}</div>
+      {!primary ? (
+        <div className="text-3xl font-black text-stone-300">—</div>
+      ) : (
+        <>
+          <div className={`text-3xl font-black font-mono leading-none tracking-tight ${colorFor(primary.location)}`}>
+            {primary.location}
+          </div>
+          {rest.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-x-2 gap-y-0.5">
+              {rest.map((l, i) => (
+                <span key={l.location + i}
+                  className={`text-base font-mono font-bold ${colorFor(l.location)} opacity-80`}>
+                  {l.location}
+                </span>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function CasesCard({ cases, caseSize }) {
+  const n = cases != null ? Number(cases) : null;
+  const cs = caseSize ? parseInt(caseSize) : null;
+  const units = n > 0 && cs ? n * cs : null;
+  return (
+    <div className="bg-white border border-stone-200 rounded-xl p-3 flex items-center gap-4">
+      <div className="text-[10px] font-bold text-stone-400 uppercase tracking-wider shrink-0">
+        Cases<br />Available
+      </div>
+      <div className="flex-1 flex items-baseline gap-2">
+        <div className={`text-3xl font-black tabular-nums ${n > 0 ? "text-stone-800" : "text-stone-300"}`}>
+          {n != null ? n : "—"}
+        </div>
+        {units != null && (
+          <div className="text-sm text-stone-500 tabular-nums">
+            ({units.toLocaleString()} units)
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function PriceCard({ label, value, tone }) {
+  const text = tone === "amber" ? "text-amber-700" : "text-stone-800";
+  return (
+    <div className="bg-white border border-stone-200 rounded-xl p-3">
+      <div className="text-[10px] font-bold text-stone-400 uppercase tracking-wider mb-1">{label}</div>
+      <div className={`text-2xl font-black tabular-nums ${value != null ? text : "text-stone-300"}`}>
+        {value != null ? fmt$(value) : "—"}
+      </div>
+    </div>
+  );
 }
 
 // ─── Primitives ───────────────────────────────────────────────────────

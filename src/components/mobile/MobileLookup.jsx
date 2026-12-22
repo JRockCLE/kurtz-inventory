@@ -4,6 +4,7 @@ import {
   searchLocalItems,
 } from "../../lib/hooks";
 import { Html5Qrcode } from "html5-qrcode";
+import { prefixColorClass } from "../../lib/helpers";
 import MobileItemEdit from "./MobileItemEdit";
 
 // ─── Mobile Lookup / Update Items ─────────────────────────────────────
@@ -11,8 +12,50 @@ import MobileItemEdit from "./MobileItemEdit";
 // selected item in the MobileItemEdit tabbed form. "Not in system" is a
 // dead-end here — this screen doesn't create items. For brand-new UPCs
 // the user should go to Receive Items instead.
+//
+// Recent Searches: when an item opens, we stash a small shape of it in
+// localStorage so the picker can bounce back to it with one tap on the
+// scan screen. Deduped by item id, newest first, capped to 10.
 
 const SCANNER_DIV_ID = "mobile-lookup-qr";
+const RECENTS_KEY = "mobile.lookup.recent";
+const RECENTS_MAX = 10;
+
+function loadRecents() {
+  try {
+    const raw = localStorage.getItem(RECENTS_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch { return []; }
+}
+
+function saveRecents(list) {
+  try { localStorage.setItem(RECENTS_KEY, JSON.stringify(list)); } catch {}
+}
+
+function pushRecent(item) {
+  if (!item?.id) return;
+  // Pull every WH location so the recent card can render primary +
+  // secondaries the same way the overview does.
+  const whLocs = (item._locations || [])
+    .slice()
+    .sort((a, b) => Number(!!b.is_primary) - Number(!!a.is_primary))
+    .map(l => l.location)
+    .filter(Boolean);
+  const primaryWh = whLocs[0] || item.warehouse_location || "";
+  const additionalWh = whLocs.slice(1);
+  const entry = {
+    id: item.id,
+    upc: item.upc || "",
+    name: item.name || "",
+    mfg_name: item._mfg_name || "",
+    warehouse_location: primaryWh,
+    additional_wh_locations: additionalWh,
+    store_location: item.store_location || "",
+  };
+  const current = loadRecents().filter(r => r.id !== item.id);
+  saveRecents([entry, ...current].slice(0, RECENTS_MAX));
+}
 
 export default function MobileLookup() {
   const barcodeRef = useRef(null);
@@ -28,6 +71,14 @@ export default function MobileLookup() {
   const [cameraError, setCameraError] = useState(null);
   const [status, setStatus] = useState(null);     // { type, upc, message }
   const [selected, setSelected] = useState(null); // loaded local_items row
+  const [recents, setRecents] = useState(() => loadRecents());
+
+  // Track recents whenever a lookup resolves to an item.
+  useEffect(() => {
+    if (!selected?.id) return;
+    pushRecent(selected);
+    setRecents(loadRecents());
+  }, [selected?.id]);
 
   const focusScan = useCallback(() => {
     setTimeout(() => barcodeRef.current?.focus(), 50);
@@ -65,6 +116,17 @@ export default function MobileLookup() {
 
   const startScanner = useCallback(() => {
     setCameraError(null);
+    // Browsers block getUserMedia on plain HTTP (except localhost).
+    // Catch this up front with a clear message instead of a vague
+    // "Could not open camera" from the scanner lib.
+    if (typeof window !== "undefined" && window.isSecureContext === false) {
+      setCameraOpen(true);
+      setCameraError(
+        `Camera needs HTTPS. You're on ${window.location.protocol}//${window.location.host}. ` +
+        `Open the app over HTTPS (e.g. a cloudflared tunnel) — or use the hardware scanner.`
+      );
+      return;
+    }
     setCameraOpen(true);
     setTimeout(() => {
       const html5QrCode = new Html5Qrcode(SCANNER_DIV_ID);
@@ -79,7 +141,14 @@ export default function MobileLookup() {
           handleLookup(code);
         },
       ).catch((err) => {
-        setCameraError(err?.message || "Could not open camera");
+        const name = err?.name || "";
+        if (name === "NotAllowedError") {
+          setCameraError("Camera permission denied. Enable it in your browser's site settings and try again.");
+        } else if (name === "NotFoundError" || name === "OverconstrainedError") {
+          setCameraError("No camera found that matches the request.");
+        } else {
+          setCameraError(err?.message || "Could not open camera");
+        }
       });
     }, 100);
   }, [stopScanner]);
@@ -268,14 +337,78 @@ export default function MobileLookup() {
       {/* Body */}
       <div className="flex-1 overflow-auto">
         {!status && barcode.trim().length < 2 && (
-          <div className="p-6 text-center text-stone-400">
-            <div className="text-5xl mb-3">🔍</div>
-            <p className="text-sm">
-              {mode === "scan"
-                ? "Scan a barcode or type and press Enter to look up an item."
-                : "Type at least 2 characters to search by name, manufacturer, or UPC."}
-            </p>
-          </div>
+          recents.length === 0 ? (
+            <div className="p-6 text-center text-stone-400">
+              <div className="text-5xl mb-3">🔍</div>
+              <p className="text-sm">
+                {mode === "scan"
+                  ? "Scan a barcode or type and press Enter to look up an item."
+                  : "Type at least 2 characters to search by name, manufacturer, or UPC."}
+              </p>
+            </div>
+          ) : (
+            <div className="px-3 pt-3">
+              <div className="flex items-center justify-between mb-2">
+                <div className="text-[10px] font-bold text-stone-400 uppercase tracking-wider">
+                  Recent Searches
+                </div>
+                <button type="button"
+                  onClick={() => { saveRecents([]); setRecents([]); }}
+                  className="text-[10px] font-semibold text-stone-400 hover:text-stone-700 uppercase tracking-wider px-1 py-0.5">
+                  Clear
+                </button>
+              </div>
+              <div className="space-y-2">
+                {recents.map(r => (
+                  <button key={r.id} type="button"
+                    onClick={() => { if (r.upc) handleLookup(r.upc); }}
+                    className="w-full text-left bg-white border border-stone-200 rounded-xl px-3 py-2.5 active:bg-amber-50 flex items-center gap-3">
+                    {/* Left: description + mfg */}
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-bold text-stone-800 leading-tight break-words">
+                        {r.name || "Untitled"}
+                      </div>
+                      {r.mfg_name && (
+                        <div className="text-xs text-stone-400 truncate mt-0.5">{r.mfg_name}</div>
+                      )}
+                    </div>
+                    {/* Middle: WH primary (big) + additional (small) */}
+                    <div className="shrink-0 text-center">
+                      {r.warehouse_location ? (
+                        <>
+                          <div className={`text-2xl font-black font-mono leading-none tracking-tight ${prefixColorClass(r.warehouse_location)}`}>
+                            {r.warehouse_location}
+                          </div>
+                          {r.additional_wh_locations?.length > 0 && (
+                            <div className="mt-1 flex flex-wrap justify-center gap-x-1.5 gap-y-0.5">
+                              {r.additional_wh_locations.map((l, i) => (
+                                <span key={l + i}
+                                  className={`text-[11px] font-mono font-bold ${prefixColorClass(l)} opacity-80`}>
+                                  {l}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="text-2xl font-black text-stone-300">—</div>
+                      )}
+                    </div>
+                    {/* Right: SR primary (big) */}
+                    <div className="shrink-0 text-center min-w-[2.5rem]">
+                      {r.store_location ? (
+                        <div className="text-2xl font-black font-mono leading-none tracking-tight text-stone-700">
+                          {r.store_location}
+                        </div>
+                      ) : (
+                        <div className="text-2xl font-black text-stone-300">—</div>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )
         )}
 
         {status && (

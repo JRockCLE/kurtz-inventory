@@ -47,7 +47,10 @@ export default function MobileShell() {
   };
 
   return (
-    <div className="h-screen flex flex-col bg-stone-100">
+    // h-dvh (dynamic viewport height) accounts for the mobile browser
+    // URL bar — h-screen (= 100vh) overshoots when the URL bar is
+    // visible and pushes sticky bottom buttons off-screen.
+    <div className="h-dvh flex flex-col bg-stone-100">
       {screen === null && <Dashboard onPick={goto} />}
       {screen && <TaskScreen screen={screen} onBack={() => goto(null)} />}
     </div>
