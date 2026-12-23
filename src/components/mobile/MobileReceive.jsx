@@ -23,11 +23,12 @@ const SCANNER_DIV_ID = "mobile-receive-qr";
 // every save and whenever the user clears the current item.
 
 const STATUS_TONES = {
-  found:    { badge: "bg-green-100 text-green-800 border-green-200", ring: "border-green-200" },
-  created:  { badge: "bg-blue-100 text-blue-800 border-blue-200",    ring: "border-blue-200" },
-  notfound: { badge: "bg-amber-100 text-amber-800 border-amber-200", ring: "border-amber-300" },
-  checking: { badge: "bg-stone-100 text-stone-600 border-stone-200", ring: "border-stone-200" },
-  error:    { badge: "bg-red-100 text-red-800 border-red-200",       ring: "border-red-200" },
+  found:    { badge: "bg-green-100 text-green-800 border-green-200",     ring: "border-green-200" },
+  created:  { badge: "bg-blue-100 text-blue-800 border-blue-200",        ring: "border-blue-200" },
+  archived: { badge: "bg-purple-100 text-purple-800 border-purple-200",  ring: "border-purple-300" },
+  notfound: { badge: "bg-amber-100 text-amber-800 border-amber-200",     ring: "border-amber-300" },
+  checking: { badge: "bg-stone-100 text-stone-600 border-stone-200",     ring: "border-stone-200" },
+  error:    { badge: "bg-red-100 text-red-800 border-red-200",           ring: "border-red-200" },
 };
 
 export default function MobileReceive() {
@@ -162,6 +163,7 @@ export default function MobileReceive() {
     setStatus({ type: "checking", upc, message: "Looking up..." });
 
     try {
+      // 1. Active local item? → add the received qty to what's on hand.
       const existing = await checkBarcodeInSystem(upc);
       if (existing.length > 0) {
         const item = existing[0];
@@ -169,6 +171,22 @@ export default function MobileReceive() {
         return;
       }
 
+      // 2. Archived local item? → re-activate it on save. We check this
+      // before posbe so an item that was archived doesn't get resurrected
+      // as a brand-new duplicate from StoreLIVE.
+      const archivedRows = await qry("local_items", {
+        select: "id,name,upc,size,case_size,warehouse_location,retail_price,product_type",
+        filters: `upc=eq.${encodeURIComponent(upc)}&active_yn=eq.N`,
+        order: "updated_at.desc.nullslast",
+        limit: 1,
+      });
+      if (archivedRows?.length > 0) {
+        const item = archivedRows[0];
+        setStatus({ type: "archived", item, upc, message: item.name });
+        return;
+      }
+
+      // 3. New from StoreLIVE (posbe) → create a fresh local_items row.
       const posbe = await lookupBarcode(upc);
       if (posbe) {
         setStatus({
@@ -180,6 +198,7 @@ export default function MobileReceive() {
         return;
       }
 
+      // 4. Nothing anywhere → Save for Later (unprocessed_items).
       setStatus({ type: "notfound", upc, message: "Not in system or StoreLIVE" });
     } catch (err) {
       setStatus({ type: "error", upc, message: err.message || String(err) });
@@ -283,6 +302,7 @@ export default function MobileReceive() {
           try { await addItemLocation(itemId, trimmedLoc, true); } catch { /* dup */ }
         }
       } else {
+        const isArchived = status.type === "archived";
         const itemUpdate = {};
         if (trimmedLoc) {
           const existingLocs = await qry("local_item_locations", {
@@ -292,9 +312,24 @@ export default function MobileReceive() {
           try { await addItemLocation(itemId, trimmedLoc, isFirst); } catch { /* dup */ }
           if (isFirst) itemUpdate.warehouse_location = trimmedLoc;
         }
-        if (expDate) itemUpdate.expiration_date = expDate;
-        if (qtyNum > 0) {
-          itemUpdate.cases_on_hand = (status.item.cases_on_hand || 0) + qtyNum;
+        if (isArchived) {
+          // Reactivate: wipe stale cases, set fresh qty + exp. Whatever
+          // they enter now is the new baseline.
+          itemUpdate.active_yn = "Y";
+          itemUpdate.cases_on_hand = qtyNum;
+          itemUpdate.expiration_date = expDate || null;
+        } else {
+          // Already active: add qty to on-hand, keep the earlier exp date
+          // between what was stored and what the receiver just typed.
+          if (qtyNum > 0) {
+            itemUpdate.cases_on_hand = (status.item.cases_on_hand || 0) + qtyNum;
+          }
+          if (expDate) {
+            const prev = status.item.expiration_date;
+            itemUpdate.expiration_date = !prev || new Date(expDate) < new Date(prev)
+              ? expDate
+              : prev;
+          }
         }
 
         if (photoUrls.length > 0) {
@@ -318,7 +353,11 @@ export default function MobileReceive() {
         name: status.item.name, upc: status.upc,
         location: location?.trim() || "—",
         qty: qtyNum || null,
-        type: status.item._pending ? "created" : (location?.trim() ? "assigned" : "updated"),
+        type: status.item._pending
+          ? "created"
+          : status.type === "archived"
+            ? "reactivated"
+            : (location?.trim() ? "assigned" : "updated"),
         time: new Date(),
       }, ...prev].slice(0, 20));
       showToast(`Saved ${status.item.name}`, "green");
@@ -368,8 +407,9 @@ export default function MobileReceive() {
 
   // ─── Render ────────────────────────────────────────────────────────
   const tone = status ? STATUS_TONES[status.type] : null;
-  const hasForm = status && (status.type === "found" || status.type === "created");
+  const hasForm = status && (status.type === "found" || status.type === "created" || status.type === "archived");
   const notFound = status?.type === "notfound";
+  const isArchived = status?.type === "archived";
 
   return (
     <div className="flex flex-col h-full relative">
@@ -514,7 +554,8 @@ export default function MobileReceive() {
             <div className={`rounded-xl border-2 ${tone?.ring || "border-stone-200"} bg-white overflow-hidden`}>
               <div className={`px-3 py-2 text-[11px] font-bold uppercase tracking-widest border ${tone?.badge || ""}`}>
                 {status.type === "found" && "In System"}
-                {status.type === "created" && "New from StoreLIVE"}
+                {status.type === "created" && "New Item"}
+                {status.type === "archived" && "Was Archived"}
                 {status.type === "notfound" && "Unknown Item"}
                 {status.type === "checking" && "Looking up…"}
                 {status.type === "error" && "Error"}
@@ -527,11 +568,55 @@ export default function MobileReceive() {
                   const onHand = status.item.cases_on_hand || 0;
                   const cs = status.item.case_size;
                   const units = onHand > 0 && cs ? onHand * cs : null;
+                  const locs = (status.item._locations || [])
+                    .slice()
+                    .sort((a, b) => Number(!!b.is_primary) - Number(!!a.is_primary))
+                    .map(l => l.location);
                   return (
-                    <div className="text-xs text-stone-600 mt-1.5">
-                      <span className="font-semibold">On hand:</span>{" "}
-                      {onHand} {onHand === 1 ? "case" : "cases"}
-                      {units != null && <span className="text-stone-400"> ({units} units)</span>}
+                    <>
+                      <div className="text-xs text-stone-600 mt-1.5">
+                        <span className="font-semibold">On hand:</span>{" "}
+                        {onHand} {onHand === 1 ? "case" : "cases"}
+                        {units != null && <span className="text-stone-400"> ({units} units)</span>}
+                      </div>
+                      {locs.length > 0 && (
+                        <div className="text-xs text-stone-600 mt-1">
+                          <span className="font-semibold">Already at:</span>{" "}
+                          <span className="inline-flex flex-wrap gap-1.5 align-middle">
+                            {locs.map((l, i) => (
+                              <button key={l + i} type="button"
+                                onClick={() => setLocation(l)}
+                                title="Tap to use this location"
+                                className="font-mono font-bold text-amber-700 underline underline-offset-2 active:text-amber-900">
+                                {l}
+                              </button>
+                            ))}
+                          </span>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+
+                {/* Show the item details pulled up for a brand-new item */}
+                {status.type === "created" && status.item?._posbe && (() => {
+                  const p = status.item._posbe;
+                  const sizeUnit = [p.size, p.unit_name].filter(Boolean).join(" ");
+                  const deptCat = [p.dept_name, p.category_name].filter(Boolean).join(" › ");
+                  return (
+                    <div className="mt-2 text-xs text-stone-700 space-y-0.5">
+                      {p.mfg_name && (
+                        <div><span className="text-stone-400">Mfg:</span> <span className="font-semibold">{p.mfg_name}</span></div>
+                      )}
+                      {sizeUnit && (
+                        <div><span className="text-stone-400">Size:</span> <span className="font-semibold">{sizeUnit}</span></div>
+                      )}
+                      {deptCat && (
+                        <div><span className="text-stone-400">Dept:</span> <span className="font-semibold">{deptCat}</span></div>
+                      )}
+                      {p.price != null && (
+                        <div><span className="text-stone-400">Retail:</span> <span className="font-semibold">${Number(p.price).toFixed(2)}</span></div>
+                      )}
                     </div>
                   );
                 })()}
@@ -638,14 +723,14 @@ export default function MobileReceive() {
           </button>
           {hasForm && (
             <button onClick={saveKnownItem} disabled={saving}
-              className="flex-1 py-3 bg-green-600 text-white rounded-xl text-base font-bold active:bg-green-700 disabled:opacity-50">
-              {saving ? "Saving…" : (location ? "Save" : "Save (no location)")}
+              className="flex-1 py-3 bg-green-600 active:bg-green-700 text-white rounded-xl text-base font-bold disabled:opacity-50">
+              {saving ? "Adding…" : location ? "Add" : "Add (no location)"}
             </button>
           )}
           {notFound && (
             <button onClick={saveUnprocessed} disabled={saving}
               className="flex-1 py-3 bg-amber-600 text-white rounded-xl text-base font-bold active:bg-amber-700 disabled:opacity-50">
-              {saving ? "Saving…" : "Queue for Processing"}
+              {saving ? "Saving…" : "Save for Later"}
             </button>
           )}
         </div>

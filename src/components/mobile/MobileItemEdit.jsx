@@ -30,6 +30,7 @@ const TABS = [
 
 export default function MobileItemEdit({ item, onBack, onReloaded }) {
   const [view, setView] = useState("overview");  // "overview" | "details"
+  const [editMode, setEditMode] = useState(false);
   const [tab, setTab] = useState("info");
   const [draft, setDraft] = useState(() => toDraft(item));
   const [saving, setSaving] = useState(false);
@@ -119,10 +120,28 @@ export default function MobileItemEdit({ item, onBack, onReloaded }) {
             Overview
           </button>
         )}
+        {view === "overview" && !editMode && (
+          <button onClick={() => setEditMode(true)}
+            aria-label="Edit"
+            className="shrink-0 w-9 h-9 flex items-center justify-center text-stone-500 active:text-amber-700 active:bg-amber-50 rounded-lg text-base">
+            ✏️
+          </button>
+        )}
       </div>
 
       {view === "overview" ? (
-        <OverviewView item={item} onSeeDetails={() => setView("details")} reload={reload} />
+        <OverviewView
+          item={item}
+          onSeeDetails={() => setView("details")}
+          reload={reload}
+          editMode={editMode}
+          setEditMode={setEditMode}
+          draft={draft}
+          set={set}
+          resetDraft={() => setDraft(toDraft(item))}
+          handleSave={handleSave}
+          saving={saving}
+          dirty={dirty} />
       ) : (
         <>
           {/* Tab bar */}
@@ -194,9 +213,12 @@ function toDraft(item) {
   };
 }
 
-// ─── Overview (simplified read-only view) ─────────────────────────────
+// ─── Overview (simplified view, read-only by default) ─────────────────
 
-function OverviewView({ item, onSeeDetails, reload }) {
+function OverviewView({
+  item, onSeeDetails, reload,
+  editMode, setEditMode, draft, set, resetDraft, handleSave, saving, dirty,
+}) {
   const [srLocs, setSrLocs] = useState([]);
   const [unitName, setUnitName] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -273,17 +295,46 @@ function OverviewView({ item, onSeeDetails, reload }) {
       <div className="flex-1 overflow-auto min-h-0">
         <div className="p-3 space-y-3">
           {/* Identity block — mfg, name, size (big, prominent) */}
-          <div className="bg-white border border-stone-200 rounded-xl p-5">
-            <div className="text-sm font-bold text-stone-500 uppercase tracking-wider">
-              {item._mfg_name || "—"}
+          {editMode ? (
+            <div className="bg-white border border-amber-300 rounded-xl p-4 space-y-3 ring-2 ring-amber-100">
+              <Field label="Manufacturer">
+                <SearchSelect value={draft.mfg_id} displayValue={draft.mfg_name}
+                  fetchOptions={searchVendors}
+                  onSelect={(val, label) => { set("mfg_id", val || ""); set("mfg_name", label || ""); }}
+                  placeholder="Search vendors…" />
+              </Field>
+              <Field label="Name">
+                <input className={inputCls} value={draft.name}
+                  onChange={e => set("name", e.target.value)}
+                  onFocus={e => e.target.select()} />
+              </Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Size">
+                  <input className={inputCls} value={draft.size}
+                    onChange={e => set("size", e.target.value)}
+                    onFocus={e => e.target.select()} />
+                </Field>
+                <Field label="Unit">
+                  <SearchSelect value={draft.ref_unit_cd} displayValue={draft.ref_unit_name || unitName}
+                    fetchOptions={searchUnits}
+                    onSelect={(val, label) => { set("ref_unit_cd", val || ""); set("ref_unit_name", label || ""); }}
+                    placeholder="oz, lb…" />
+                </Field>
+              </div>
             </div>
-            <div className="text-3xl font-black text-stone-800 leading-tight mt-1.5 break-words">
-              {item.name || "Untitled item"}
+          ) : (
+            <div className="bg-white border border-stone-200 rounded-xl p-5">
+              <div className="text-sm font-bold text-stone-500 uppercase tracking-wider">
+                {item._mfg_name || "—"}
+              </div>
+              <div className="text-3xl font-black text-stone-800 leading-tight mt-1.5 break-words">
+                {item.name || "Untitled item"}
+              </div>
+              {sizeUnit && (
+                <div className="text-xl font-semibold text-stone-500 mt-1.5">{sizeUnit}</div>
+              )}
             </div>
-            {sizeUnit && (
-              <div className="text-xl font-semibold text-stone-500 mt-1.5">{sizeUnit}</div>
-            )}
-          </div>
+          )}
 
           {/* Photos — actual thumbs only (no ghost placeholders) + add button */}
           <input ref={fileRef} type="file" accept="image/*" capture="environment" multiple
@@ -314,27 +365,75 @@ function OverviewView({ item, onSeeDetails, reload }) {
           <CasesCard cases={item.cases_on_hand} caseSize={item.case_size} />
 
           {/* Locations */}
-          <div className="grid grid-cols-2 gap-3">
-            <LocationCard title="Warehouse" locs={whLocs} colorByPrefix />
-            <LocationCard title="Stock Room" locs={srLocs} />
-          </div>
+          {editMode ? (
+            <div className="space-y-3">
+              <LocationList title="Warehouse Locations" items={item._locations}
+                scope="warehouse" itemId={item.id} reload={reload} />
+              <LocationList title="Stock Room Locations" items={null}
+                scope="store" itemId={item.id} reload={reload} />
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <LocationCard title="Warehouse" locs={whLocs} colorByPrefix />
+              <LocationCard title="Stock Room" locs={srLocs} />
+            </div>
+          )}
 
           {/* Prices */}
-          <div className="grid grid-cols-2 gap-3">
-            <PriceCard label="Retail Price" value={item.retail_price} tone="amber" />
-            <PriceCard label="Wholesale Case" value={item.wholesale_case_price} tone="stone" />
-          </div>
+          {editMode ? (
+            <div className="bg-white border border-amber-300 rounded-xl p-4 space-y-3 ring-2 ring-amber-100">
+              <Field label="Retail Price">
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400">$</span>
+                  <input type="number" step="0.01" inputMode="decimal"
+                    className={`${inputCls} pl-7`}
+                    value={draft.retail_price}
+                    onChange={e => set("retail_price", e.target.value)}
+                    onBlur={fmtMoneyBlur(set, "retail_price")}
+                    onFocus={e => e.target.select()} placeholder="0.00" />
+                </div>
+              </Field>
+              <Field label="Wholesale Case Price">
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400">$</span>
+                  <input type="number" step="0.01" inputMode="decimal"
+                    className={`${inputCls} pl-7`}
+                    value={draft.wholesale_case_price}
+                    onChange={e => set("wholesale_case_price", e.target.value)}
+                    onBlur={fmtMoneyBlur(set, "wholesale_case_price")}
+                    onFocus={e => e.target.select()} placeholder="0.00" />
+                </div>
+              </Field>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <PriceCard label="Retail Price" value={item.retail_price} tone="amber" />
+              <PriceCard label="Wholesale Case" value={item.wholesale_case_price} tone="stone" />
+            </div>
+          )}
         </div>
       </div>
 
-      {/* See More Details — flex-column sibling (shrink-0) so it's
-          guaranteed visible at the bottom without scrolling, regardless
-          of content length or screen size. */}
+      {/* Footer — See More / Edit when browsing, Cancel+Save when editing.
+          Always visible as a flex sibling (no scrolling needed to reach). */}
       <div className="shrink-0 bg-white border-t border-stone-200 px-3 py-3 shadow-[0_-4px_12px_rgba(0,0,0,0.04)]">
-        <button onClick={onSeeDetails}
-          className="w-full py-3 bg-stone-800 text-white rounded-xl text-base font-bold active:bg-stone-900">
-          See More / Edit →
-        </button>
+        {editMode ? (
+          <div className="flex gap-2">
+            <button onClick={() => { resetDraft(); setEditMode(false); }} disabled={saving}
+              className="px-4 py-3 bg-stone-100 text-stone-700 rounded-xl text-sm font-bold active:bg-stone-200 disabled:opacity-40">
+              Cancel
+            </button>
+            <button onClick={async () => { await handleSave(); setEditMode(false); }} disabled={!dirty || saving}
+              className="flex-1 py-3 bg-green-600 text-white rounded-xl text-base font-bold active:bg-green-700 disabled:opacity-50">
+              {saving ? "Saving…" : dirty ? "Save Changes" : "No changes"}
+            </button>
+          </div>
+        ) : (
+          <button onClick={onSeeDetails}
+            className="w-full py-3 bg-stone-800 text-white rounded-xl text-base font-bold active:bg-stone-900">
+            See More / Edit →
+          </button>
+        )}
       </div>
     </div>
   );

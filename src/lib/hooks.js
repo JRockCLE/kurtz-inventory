@@ -79,7 +79,7 @@ export async function qry(table, { schema = "public", select, filters, order, in
 // sometimes silently drops new items), so going to the source tables makes
 // brand-new items findable the moment UPC+Item rows land.
 export async function lookupBarcode(barcode) {
-  if (!barcode || barcode.length < 3) return null;
+  if (!barcode) return null;
   const h = sbH("posbe");
 
   try {
@@ -149,7 +149,9 @@ export async function lookupBarcode(barcode) {
 
 // ─── Check if barcode already exists in OUR system (returns ALL matches) ───
 export async function checkBarcodeInSystem(barcode) {
-  if (!barcode || barcode.length < 3) return [];
+  // Exact-match lookup — short UPCs (e.g. in-store PLUs like "26")
+  // are legitimate and must not be silently dropped.
+  if (!barcode) return [];
   try {
     const items = await qry("local_items", {
       select: "id,name,size,upc,warehouse_location,store_location,cases_on_hand,expiration_date,case_size,retail_price,mfg_id,cost,ref_unit_cd,dept_id,category_id,sub_category_id,photos,default_photo,product_type,notes,wholesale_markup_pct,wholesale_case_price,wholesale_unit_price",
