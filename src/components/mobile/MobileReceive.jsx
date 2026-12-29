@@ -10,6 +10,7 @@ import {
 } from "../../lib/hooks";
 import SearchSelect from "../SearchSelect";
 import { Html5Qrcode } from "html5-qrcode";
+import LocationConflictModal from "./LocationConflictModal";
 
 const SCANNER_DIV_ID = "mobile-receive-qr";
 
@@ -45,6 +46,16 @@ export default function MobileReceive() {
   const [torch, setTorch] = useState(false);
   const [cameraError, setCameraError] = useState(null);
   const [status, setStatus] = useState(null);   // { type, item, upc, message }
+  const [conflict, setConflict] = useState(null); // { location, excludeItemId, mode } | null
+  // Optional "fill in details" section for the unknown-item flow.
+  // Collapsed by default; expands to let the dock worker type product
+  // info that pre-fills the desktop processor.
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detName, setDetName] = useState("");
+  const [detMfg, setDetMfg] = useState("");
+  const [detSize, setDetSize] = useState("");
+  const [detUnit, setDetUnit] = useState("");
+  const [detType, setDetType] = useState("");
   const [location, setLocation] = useState("");
   const [qty, setQty] = useState("");
   const [expDate, setExpDate] = useState("");
@@ -70,6 +81,8 @@ export default function MobileReceive() {
     setExpDate("");
     setPhotos([]);
     setNotes("");
+    setDetailsOpen(false);
+    setDetName(""); setDetMfg(""); setDetSize(""); setDetUnit(""); setDetType("");
     focusScan();
   }, [focusScan]);
 
@@ -256,7 +269,31 @@ export default function MobileReceive() {
   // Known item (either in our system or new from StoreLIVE). Qty (cases
   // received) adds to cases_on_hand for an existing item, or seeds it
   // for a brand-new one from StoreLIVE.
+  // Wraps the actual save with a conflict-check for the warehouse
+  // location. If another active item lives at the same location, pop
+  // the modal and defer the save until the user resolves the conflict.
   const saveKnownItem = async () => {
+    if (!status?.item) return;
+    const trimmedLoc = location?.trim();
+    if (trimmedLoc && !conflict) {
+      try {
+        const rows = await qry("local_item_locations", {
+          select: "local_item_id",
+          filters: `location=eq.${encodeURIComponent(trimmedLoc)}`,
+        });
+        const excludeId = status.item._pending ? null : status.item.id;
+        const others = (rows || []).map(r => r.local_item_id)
+          .filter(id => id !== excludeId);
+        if (others.length > 0) {
+          setConflict({ location: trimmedLoc, excludeItemId: excludeId });
+          return;
+        }
+      } catch { /* on error just proceed */ }
+    }
+    await performSaveKnownItem();
+  };
+
+  const performSaveKnownItem = async () => {
     if (!status?.item) return;
     setSaving(true);
     try {
@@ -368,8 +405,28 @@ export default function MobileReceive() {
     setSaving(false);
   };
 
-  // Unknown item → queued for later processing.
+  // Unknown item → queued for later processing. Same conflict check as
+  // the active-item save: if the typed warehouse location already holds
+  // other items, let the user resolve before persisting.
   const saveUnprocessed = async () => {
+    if (!status?.upc) return;
+    const trimmedLoc = location?.trim();
+    if (trimmedLoc && !conflict) {
+      try {
+        const rows = await qry("local_item_locations", {
+          select: "local_item_id",
+          filters: `location=eq.${encodeURIComponent(trimmedLoc)}`,
+        });
+        if ((rows || []).length > 0) {
+          setConflict({ location: trimmedLoc, excludeItemId: null, mode: "unprocessed" });
+          return;
+        }
+      } catch {}
+    }
+    await performSaveUnprocessed();
+  };
+
+  const performSaveUnprocessed = async () => {
     if (!status?.upc) return;
     setSaving(true);
     try {
@@ -381,6 +438,19 @@ export default function MobileReceive() {
 
       const qtyNum = qty ? parseInt(qty) : null;
 
+      // Only include the typed-details blob if the user actually filled
+      // any of it in — leaving the column null keeps the desktop
+      // processor behaviour unchanged for the common no-details case.
+      const detailsFilled = [detName, detMfg, detSize, detUnit, detType]
+        .some(v => (v || "").trim());
+      const item_details = detailsFilled ? {
+        name: detName.trim() || null,
+        mfg_name: detMfg.trim() || null,
+        size: detSize.trim() || null,
+        unit_name: detUnit.trim() || null,
+        product_type: detType || null,
+      } : null;
+
       await qry("unprocessed_items", {
         insert: {
           upc: status.upc,
@@ -389,11 +459,12 @@ export default function MobileReceive() {
           cases_received: qtyNum,
           photos: photoUrls,
           notes: notes.trim() || null,
+          item_details,
         },
       });
 
       setLog(prev => [{
-        name: `UPC ${status.upc}`, upc: status.upc,
+        name: detName.trim() || `UPC ${status.upc}`, upc: status.upc,
         location: location || "—", qty: qtyNum, type: "unprocessed",
         photos: photoUrls.length, time: new Date(),
       }, ...prev].slice(0, 20));
@@ -453,6 +524,20 @@ export default function MobileReceive() {
           {toast.message}
         </div>
       )}
+
+      {/* Location conflict resolver */}
+      <LocationConflictModal
+        open={!!conflict}
+        location={conflict?.location}
+        excludeItemId={conflict?.excludeItemId}
+        onCancel={() => setConflict(null)}
+        onConfirm={async () => {
+          const mode = conflict?.mode;
+          setConflict(null);
+          if (mode === "unprocessed") await performSaveUnprocessed();
+          else await performSaveKnownItem();
+        }} />
+
 
       {/* Sticky scan / search bar */}
       <div className="sticky top-0 bg-white border-b border-stone-200 px-3 py-2 z-20 space-y-2">
@@ -685,6 +770,69 @@ export default function MobileReceive() {
                 placeholder="Product name, flavor, anything helpful…"
                 className={inputCls} />
             </Field>
+
+            {/* Optional: type item details right here instead of leaving
+                them for the desktop processor. Collapsed by default. */}
+            <button type="button" onClick={() => setDetailsOpen(o => !o)}
+              className="w-full py-2.5 bg-stone-100 text-stone-700 rounded-xl text-sm font-bold active:bg-stone-200 flex items-center justify-center gap-2">
+              <span>{detailsOpen ? "▾" : "▸"}</span>
+              {detailsOpen ? "Hide item details" : "Fill in item details (optional)"}
+            </button>
+
+            {detailsOpen && (
+              <div className="bg-white border border-stone-200 rounded-xl p-3 space-y-3">
+                <Field label="Item Name">
+                  <input type="text" value={detName}
+                    onChange={e => setDetName(e.target.value)}
+                    onFocus={e => e.target.select()}
+                    placeholder="e.g. Cocoa Crunchers"
+                    className={inputCls} />
+                </Field>
+                <Field label="Manufacturer">
+                  <input type="text" value={detMfg}
+                    onChange={e => setDetMfg(e.target.value)}
+                    onFocus={e => e.target.select()}
+                    placeholder="e.g. Essential Everyday"
+                    className={inputCls} />
+                </Field>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Size">
+                    <input type="text" value={detSize}
+                      onChange={e => setDetSize(e.target.value)}
+                      onFocus={e => e.target.select()}
+                      placeholder="11.5"
+                      className={inputCls} />
+                  </Field>
+                  <Field label="Unit">
+                    <input type="text" value={detUnit}
+                      onChange={e => setDetUnit(e.target.value)}
+                      onFocus={e => e.target.select()}
+                      placeholder="oz"
+                      className={inputCls} />
+                  </Field>
+                </div>
+                <Field label="Type">
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      { v: "dry",     label: "Dry",     active: "bg-amber-600" },
+                      { v: "cooler",  label: "Cooler",  active: "bg-blue-600" },
+                      { v: "freezer", label: "Freezer", active: "bg-green-600" },
+                    ].map(o => (
+                      <button key={o.v} type="button"
+                        onClick={() => setDetType(detType === o.v ? "" : o.v)}
+                        className={`py-2.5 rounded-xl text-sm font-bold transition-colors ${
+                          detType === o.v ? `${o.active} text-white` : "bg-stone-100 text-stone-700 active:bg-stone-200"
+                        }`}>
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
+                </Field>
+                <div className="text-[10px] text-stone-400">
+                  Everything here is optional. Whatever you fill in pre-fills the desktop processor so it doesn't have to be retyped.
+                </div>
+              </div>
+            )}
           </div>
         )}
 

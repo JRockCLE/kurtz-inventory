@@ -9,6 +9,7 @@ import {
 } from "../../lib/hooks";
 import { imgUrl, fmt$, prefixColorClass } from "../../lib/helpers";
 import SearchSelect from "../SearchSelect";
+import LocationConflictModal from "./LocationConflictModal";
 
 // ─── MobileItemEdit ───────────────────────────────────────────────────
 // Tabbed mobile form for editing an existing local_items row. Tabs:
@@ -762,6 +763,7 @@ function StockTab({ item, draft, set, reload }) {
 
 function LocationList({ title, items, scope, itemId, reload }) {
   const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(null); // { location } | null
   const isWh = scope === "warehouse";
   const search = isWh ? searchLocations : (typed => searchStockRoomLocations(typed));
   const add = isWh ? addItemLocation : addItemStoreLocation;
@@ -808,8 +810,7 @@ function LocationList({ title, items, scope, itemId, reload }) {
     setList(rows || []);
   };
 
-  const handleAdd = async (loc) => {
-    if (!loc) return;
+  const performAdd = async (loc) => {
     setBusy(true);
     try {
       const hadAny = list.length > 0;
@@ -819,6 +820,27 @@ function LocationList({ title, items, scope, itemId, reload }) {
       reload?.();
     } catch {}
     setBusy(false);
+  };
+
+  const handleAdd = async (loc) => {
+    if (!loc) return;
+    // Only warehouse locations trigger the "already used" check — stock
+    // room spots are typically shared across many items, so no modal.
+    if (isWh) {
+      try {
+        const rows = await qry("local_item_locations", {
+          select: "local_item_id",
+          filters: `location=eq.${encodeURIComponent(loc)}`,
+        });
+        const others = (rows || []).map(r => r.local_item_id)
+          .filter(id => id !== itemId);
+        if (others.length > 0) {
+          setConflict({ location: loc });
+          return;
+        }
+      } catch {}
+    }
+    await performAdd(loc);
   };
 
   const handleRemove = async (rowId) => {
@@ -880,6 +902,18 @@ function LocationList({ title, items, scope, itemId, reload }) {
           Tap a chip to set as primary. × to remove.
         </div>
       </div>
+      {isWh && (
+        <LocationConflictModal
+          open={!!conflict}
+          location={conflict?.location}
+          excludeItemId={itemId}
+          onCancel={() => setConflict(null)}
+          onConfirm={async () => {
+            const loc = conflict?.location;
+            setConflict(null);
+            if (loc) await performAdd(loc);
+          }} />
+      )}
     </div>
   );
 }
