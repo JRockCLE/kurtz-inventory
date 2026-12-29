@@ -17,6 +17,75 @@ function measureText(text, font = "500 14px ui-sans-serif, system-ui, sans-serif
   return ctx.measureText(text).width;
 }
 
+// ─── Column visibility config ─────────────────────────────────────────
+// Each entry: id (matches sort col / data key), label (shown in picker +
+// header), group (for the big group header), visible (default state).
+// `required: true` locks the column on so it can't be hidden.
+const COLUMNS_META = [
+  { id: "upc",                  label: "UPC",           group: "info",  visible: true  },
+  { id: "mfg_id",               label: "Mfg",           group: "info",  visible: true  },
+  { id: "name",                 label: "Name",          group: "info",  visible: true, required: true },
+  { id: "size",                 label: "Size",          group: "info",  visible: true  },
+  { id: "ref_unit_cd",          label: "Unit",          group: "info",  visible: true  },
+  { id: "dept_id",              label: "Dept",          group: "cat",   visible: true  },
+  { id: "category_id",          label: "Category",      group: "cat",   visible: true  },
+  { id: "warehouse_location",   label: "WH Locations",  group: "loc",   visible: true  },
+  { id: "store_location",       label: "SR Locations",  group: "loc",   visible: true  },
+  { id: "retail_price",         label: "Price",         group: "stock", visible: true  },
+  { id: "wholesale_case_price", label: "Whlsl Case",    group: "stock", visible: true  },
+  { id: "cases_on_hand",        label: "Cases",         group: "stock", visible: true  },
+  { id: "expiration_date",      label: "Exp",           group: "stock", visible: true  },
+  { id: "created_at",           label: "Date Created",  group: "stock", visible: false },
+  { id: "updated_at",           label: "Date Modified", group: "stock", visible: false },
+];
+const DEFAULT_VISIBLE = new Set(COLUMNS_META.filter(c => c.visible).map(c => c.id));
+const GROUP_LABELS = { info: "Item Info", cat: "Categorization", loc: "Location", stock: "Pricing & Stock" };
+
+// Shorter date format for the opt-in Date Created / Modified columns.
+const fmtShortDate = (iso) => {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "—";
+  return `${d.getMonth() + 1}/${d.getDate()}/${String(d.getFullYear()).slice(2)}`;
+};
+
+function loadVisibleCols() {
+  try {
+    const raw = localStorage.getItem("items.visibleCols");
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) {
+        // Ensure required cols are always included.
+        const s = new Set(arr);
+        COLUMNS_META.filter(c => c.required).forEach(c => s.add(c.id));
+        return s;
+      }
+    }
+  } catch {}
+  return new Set(DEFAULT_VISIBLE);
+}
+
+const DEFAULT_ORDER = COLUMNS_META.map(c => c.id);
+function loadColOrder() {
+  try {
+    const raw = localStorage.getItem("items.colOrder");
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) {
+        // Merge: keep saved order but append any new columns the user
+        // hasn't seen yet (e.g. after a code update adds a new column).
+        const seen = new Set(arr);
+        const known = new Set(DEFAULT_ORDER);
+        return [
+          ...arr.filter(id => known.has(id)),
+          ...DEFAULT_ORDER.filter(id => !seen.has(id)),
+        ];
+      }
+    }
+  } catch {}
+  return [...DEFAULT_ORDER];
+}
+
 export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
   const [search, setSearch] = useState("");
   const [searchInput, setSearchInput] = useState("");
@@ -26,6 +95,48 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
   const [page, setPage] = useState(0);
   const [productType, setProductType] = useState(null); // null = All
   const [localTick, setLocalTick] = useState(0);
+  const [visibleCols, setVisibleCols] = useState(loadVisibleCols);
+  const [colOrder, setColOrder] = useState(loadColOrder);
+  const [colMenuOpen, setColMenuOpen] = useState(false);
+  const [dragCol, setDragCol] = useState(null);  // id currently being dragged
+  useEffect(() => {
+    try { localStorage.setItem("items.visibleCols", JSON.stringify([...visibleCols])); } catch {}
+  }, [visibleCols]);
+  useEffect(() => {
+    try { localStorage.setItem("items.colOrder", JSON.stringify(colOrder)); } catch {}
+  }, [colOrder]);
+  const v = (col) => visibleCols.has(col);
+  const toggleCol = (col) => setVisibleCols(s => {
+    const n = new Set(s);
+    if (n.has(col)) n.delete(col); else n.add(col);
+    COLUMNS_META.filter(c => c.required).forEach(c => n.add(c.id));
+    return n;
+  });
+  const reorderCol = (fromId, toId) => {
+    if (fromId === toId) return;
+    setColOrder(prev => {
+      const next = [...prev];
+      const fromIdx = next.indexOf(fromId);
+      const toIdx = next.indexOf(toId);
+      if (fromIdx < 0 || toIdx < 0) return prev;
+      next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, fromId);
+      return next;
+    });
+  };
+  // Ordered list of currently-visible column ids — used to drive both
+  // the thead and each row's tds so they stay in sync.
+  const orderedVisibleIds = colOrder.filter(id => visibleCols.has(id));
+  const metaById = Object.fromEntries(COLUMNS_META.map(c => [c.id, c]));
+  // Add a right-side border when the NEXT visible column is in a
+  // different group so group boundaries remain visible even after the
+  // user reorders things.
+  const borderRight = (id) => {
+    const idx = orderedVisibleIds.indexOf(id);
+    const next = orderedVisibleIds[idx + 1];
+    if (!next) return true;  // last visible cell → always get the right-edge border
+    return metaById[id]?.group !== metaById[next]?.group;
+  };
   const [locMap, setLocMap] = useState({});   // { itemId: [{ location, is_primary }] } — warehouse
   const [srLocMap, setSrLocMap] = useState({}); // { itemId: [{ location, is_primary }] } — stock room
   const [showPrintMenu, setShowPrintMenu] = useState(false);
@@ -223,6 +334,57 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
                 + Add Item
               </button>
             )}
+            {/* Columns visibility picker */}
+            <div className="relative">
+              <button onClick={() => setColMenuOpen(!colMenuOpen)}
+                className="px-2.5 py-1 md:px-3 md:py-1.5 bg-stone-100 text-stone-700 rounded-lg text-xs md:text-sm hover:bg-stone-200">
+                Columns
+              </button>
+              {colMenuOpen && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setColMenuOpen(false)} />
+                  <div className="absolute right-0 top-full mt-1 bg-white border border-stone-200 rounded-lg shadow-lg z-50 py-1 min-w-[240px] max-h-[70vh] overflow-auto">
+                    <div className="px-3 py-1.5 text-[10px] font-bold text-stone-400 uppercase flex items-center justify-between">
+                      <span>Columns</span>
+                      <span className="text-[9px] font-normal normal-case text-stone-300">drag ⋮⋮ to reorder</span>
+                    </div>
+                    {colOrder.map(id => {
+                      const c = metaById[id];
+                      if (!c) return null;
+                      const isDragTarget = dragCol && dragCol !== id;
+                      return (
+                        <div key={id}
+                          draggable
+                          onDragStart={(e) => { setDragCol(id); e.dataTransfer.effectAllowed = "move"; }}
+                          onDragEnd={() => setDragCol(null)}
+                          onDragOver={(e) => { if (isDragTarget) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; } }}
+                          onDrop={(e) => { if (isDragTarget) { e.preventDefault(); reorderCol(dragCol, id); } setDragCol(null); }}
+                          className={`flex items-center gap-2 px-2 py-1.5 text-sm border-t border-transparent ${
+                            dragCol === id ? "opacity-40" :
+                            isDragTarget ? "border-t-amber-400 bg-amber-50/50" :
+                            "hover:bg-amber-50"
+                          }`}>
+                          <span className="text-stone-300 cursor-grab active:cursor-grabbing select-none px-1" title="Drag to reorder">⋮⋮</span>
+                          <input type="checkbox"
+                            checked={v(c.id)}
+                            disabled={c.required}
+                            onChange={() => toggleCol(c.id)}
+                            className="accent-amber-600 cursor-pointer" />
+                          <span className={`flex-1 ${c.required ? "text-stone-400" : "text-stone-700"}`}>{c.label}</span>
+                          {c.required && <span className="text-[10px] uppercase text-stone-400">locked</span>}
+                        </div>
+                      );
+                    })}
+                    <div className="border-t border-stone-100 my-1" />
+                    <button
+                      onClick={() => { setVisibleCols(new Set(DEFAULT_VISIBLE)); setColOrder([...DEFAULT_ORDER]); }}
+                      className="w-full text-left px-3 py-1.5 text-xs text-stone-500 hover:bg-amber-50 hover:text-amber-800">
+                      Reset to default
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
             <div className="relative">
               <button onClick={() => setShowPrintMenu(!showPrintMenu)} disabled={printLoading}
                 className="px-2.5 py-1 md:px-3 md:py-1.5 bg-stone-100 text-stone-700 rounded-lg text-xs md:text-sm hover:bg-stone-200 disabled:opacity-50">
@@ -282,38 +444,63 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
         <table className="w-full text-sm border-collapse">
           <thead className="sticky top-0 z-10">
             <tr className="bg-stone-700 text-white text-[10px] font-bold uppercase tracking-wider">
-              <th colSpan={5} className="px-2 py-1 text-left border-r border-stone-500/50">Item Info</th>
-              <th colSpan={2} className="px-2 py-1 text-left border-r border-stone-500/50">Categorization</th>
-              <th colSpan={2} className="px-2 py-1 text-left border-r border-stone-500/50">Location</th>
-              <th colSpan={4} className="px-2 py-1 text-left border-r border-stone-500/50">Pricing &amp; Stock</th>
+              {(() => {
+                // Compute runs of consecutive columns that belong to the
+                // same group. Reordering can produce multiple runs of
+                // the same group (e.g. two separate "Item Info" bands),
+                // which is fine — label each run independently.
+                const runs = [];
+                for (const id of orderedVisibleIds) {
+                  const g = metaById[id]?.group;
+                  const last = runs[runs.length - 1];
+                  if (last && last.group === g) last.span++;
+                  else runs.push({ group: g, span: 1 });
+                }
+                return runs.map((r, i) => (
+                  <th key={i} colSpan={r.span} className="px-2 py-1 text-left border-r border-stone-500/50">
+                    {GROUP_LABELS[r.group] || ""}
+                  </th>
+                ));
+              })()}
               <th className="px-2 py-1 text-center w-[35px]"></th>
               <th className="bg-stone-700"></th>
             </tr>
             <tr className="bg-stone-100 border-b border-stone-300">
-              <ColHead col="upc" className="text-left w-[130px]">UPC</ColHead>
-              <ColHead col="mfg_id" className="text-left w-[120px]">Mfg</ColHead>
-              <th className="px-3 py-2 text-[10px] font-bold text-stone-500 uppercase tracking-wider cursor-pointer hover:text-stone-700 select-none whitespace-nowrap text-left"
-                style={nameColWidth ? { width: nameColWidth } : undefined}
-                onClick={() => toggleSort("name")}>Name{arrow("name")}</th>
-              <ColHead col="size" className="text-left w-[60px]">Size</ColHead>
-              <ColHead col="ref_unit_cd" className="text-left w-[50px] border-r border-stone-200">Unit</ColHead>
-              <ColHead col="dept_id" className="text-left w-[90px]">Dept</ColHead>
-              <ColHead col="category_id" className="text-left w-[100px] border-r border-stone-200">Category</ColHead>
-              <ColHead col="warehouse_location" className="text-left w-[100px]">WH Locations</ColHead>
-              <ColHead col="store_location" className="text-left w-[100px] border-r border-stone-200">SR Locations</ColHead>
-              <ColHead col="retail_price" className="text-center w-[65px]">Price</ColHead>
-              <ColHead col="wholesale_case_price" className="text-center w-[80px]">Whlsl Case</ColHead>
-              <ColHead col="cases_on_hand" className="text-center w-[55px]">Cases</ColHead>
-              <ColHead col="expiration_date" className="text-center w-[70px] border-r border-stone-200">Exp</ColHead>
+              {orderedVisibleIds.map(id => {
+                const br = borderRight(id) ? "border-r border-stone-200" : "";
+                switch (id) {
+                  case "upc":                  return <ColHead key={id} col="upc"                  className={`text-left w-[130px] ${br}`}>UPC</ColHead>;
+                  case "mfg_id":               return <ColHead key={id} col="mfg_id"               className={`text-left w-[120px] ${br}`}>Mfg</ColHead>;
+                  case "name":                 return (
+                    <th key={id}
+                      className={`px-3 py-2 text-[10px] font-bold text-stone-500 uppercase tracking-wider cursor-pointer hover:text-stone-700 select-none whitespace-nowrap text-left ${br}`}
+                      style={nameColWidth ? { width: nameColWidth } : undefined}
+                      onClick={() => toggleSort("name")}>Name{arrow("name")}</th>
+                  );
+                  case "size":                 return <ColHead key={id} col="size"                 className={`text-left w-[60px] ${br}`}>Size</ColHead>;
+                  case "ref_unit_cd":          return <ColHead key={id} col="ref_unit_cd"          className={`text-left w-[50px] ${br}`}>Unit</ColHead>;
+                  case "dept_id":              return <ColHead key={id} col="dept_id"              className={`text-left w-[90px] ${br}`}>Dept</ColHead>;
+                  case "category_id":          return <ColHead key={id} col="category_id"          className={`text-left w-[100px] ${br}`}>Category</ColHead>;
+                  case "warehouse_location":   return <ColHead key={id} col="warehouse_location"   className={`text-left w-[100px] ${br}`}>WH Locations</ColHead>;
+                  case "store_location":       return <ColHead key={id} col="store_location"       className={`text-left w-[100px] ${br}`}>SR Locations</ColHead>;
+                  case "retail_price":         return <ColHead key={id} col="retail_price"         className={`text-center w-[65px] ${br}`}>Price</ColHead>;
+                  case "wholesale_case_price": return <ColHead key={id} col="wholesale_case_price" className={`text-center w-[80px] ${br}`}>Whlsl Case</ColHead>;
+                  case "cases_on_hand":        return <ColHead key={id} col="cases_on_hand"        className={`text-center w-[55px] ${br}`}>Cases</ColHead>;
+                  case "expiration_date":      return <ColHead key={id} col="expiration_date"      className={`text-center w-[70px] ${br}`}>Exp</ColHead>;
+                  case "created_at":           return <ColHead key={id} col="created_at"           className={`text-center w-[90px] ${br}`}>Created</ColHead>;
+                  case "updated_at":           return <ColHead key={id} col="updated_at"           className={`text-center w-[90px] ${br}`}>Modified</ColHead>;
+                  default: return null;
+                }
+              })}
               <StaticHead className="text-center w-[35px]"></StaticHead>
               <th className="bg-stone-100"></th>
             </tr>
           </thead>
           <tbody>
             {loading && items.length === 0 ? (
-              <tr><td colSpan={15} className="px-4 py-8 text-center text-stone-400">Loading...</td></tr>
+              <tr><td colSpan={visibleCols.size + 2} className="px-4 py-8 text-center text-stone-400">Loading...</td></tr>
             ) : items.length === 0 ? (
-              <tr><td colSpan={15} className="px-4 py-12 text-center text-stone-400">
+              <tr><td colSpan={visibleCols.size + 2} className="px-4 py-12 text-center text-stone-400">
                 {search ? "No items match your search" : "No items in the system yet. Use the Receiving tab to add items."}
               </td></tr>
             ) : (
@@ -328,54 +515,93 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
                 return (
                   <tr key={item.id} onClick={() => onEdit?.(item, i, items)}
                     className={`border-b border-stone-100 hover:bg-amber-50/70 transition-colors cursor-pointer ${i % 2 ? "bg-stone-50/40" : "bg-white"}`}>
-                    <td className="px-3 py-1.5">
-                      <div className="text-[11px] text-stone-500 font-mono truncate max-w-[110px]" title={item.upc || ""}>{item.upc || "—"}</div>
-                    </td>
-                    <td className="px-3 py-1.5 text-xs text-stone-500 truncate" title={mfgRaw}>{mfgShort}</td>
-                    <td className="px-3 py-1.5">
-                      <div className="font-medium text-stone-800 truncate max-w-[300px]" title={item.name}>{item.name}</div>
-                    </td>
-                    <td className="px-3 py-1.5 text-xs text-stone-500">{item.size || "—"}</td>
-                    <td className="px-3 py-1.5 text-xs text-stone-500 border-r border-stone-100">{(item.ref_unit_cd && unitMap[item.ref_unit_cd]) || "—"}</td>
-                    <td className="px-3 py-1.5 text-xs text-stone-500 truncate">{(item.dept_id && deptMap[item.dept_id]) || "—"}</td>
-                    <td className="px-3 py-1.5 text-xs text-stone-500 truncate border-r border-stone-100">{(item.category_id && catMap[item.category_id]) || "—"}</td>
-                    <td className="px-3 py-1.5" onClick={e => e.stopPropagation()}>
-                      <LocationsCell item={item} scope="warehouse"
-                        locs={locMap[item.id]}
-                        onChange={() => setLocalTick(t => t + 1)} />
-                    </td>
-                    <td className="px-3 py-1.5 border-r border-stone-100" onClick={e => e.stopPropagation()}>
-                      <LocationsCell item={item} scope="store"
-                        locs={srLocMap[item.id]}
-                        onChange={() => setLocalTick(t => t + 1)} />
-                    </td>
-                    <td className="px-3 py-1.5 text-center text-stone-600 tabular-nums text-xs" onClick={e => e.stopPropagation()}>
-                      <InlinePrice value={item.retail_price}
-                        onSave={async (v) => {
-                          await qry("local_items", { update: { retail_price: v }, match: { id: item.id } });
-                          setLocalTick(t => t + 1);
-                        }} />
-                    </td>
-                    <td className="px-3 py-1.5 text-center text-stone-600 tabular-nums text-xs" onClick={e => e.stopPropagation()}>
-                      <InlinePrice value={item.wholesale_case_price}
-                        onSave={async (v) => {
-                          await qry("local_items", { update: { wholesale_case_price: v }, match: { id: item.id } });
-                          setLocalTick(t => t + 1);
-                        }} />
-                    </td>
-                    <td className={`px-3 py-1.5 text-center font-bold tabular-nums ${isLow ? "text-red-600" : qty > 0 ? "text-stone-700" : "text-stone-300"}`}>
-                      <div className="leading-tight">{qty || "—"}</div>
-                      {units != null && (
-                        <div className="text-[10px] font-normal text-stone-400 leading-tight">{units} un</div>
-                      )}
-                    </td>
-                    <td className={`px-3 py-1.5 text-center text-[11px] tabular-nums border-r border-stone-100 ${isExpired ? "text-red-600 font-bold" : "text-stone-500"}`} onClick={e => e.stopPropagation()}>
-                      <InlineDate value={item.expiration_date}
-                        onSave={async (v) => {
-                          await qry("local_items", { update: { expiration_date: v || null }, match: { id: item.id } });
-                          setLocalTick(t => t + 1);
-                        }} />
-                    </td>
+                    {orderedVisibleIds.map(id => {
+                      const br = borderRight(id) ? "border-r border-stone-100" : "";
+                      switch (id) {
+                        case "upc":
+                          return (
+                            <td key={id} className={`px-3 py-1.5 ${br}`}>
+                              <div className="text-[11px] text-stone-500 font-mono truncate max-w-[110px]" title={item.upc || ""}>{item.upc || "—"}</div>
+                            </td>
+                          );
+                        case "mfg_id":
+                          return <td key={id} className={`px-3 py-1.5 text-xs text-stone-500 truncate ${br}`} title={mfgRaw}>{mfgShort}</td>;
+                        case "name":
+                          return (
+                            <td key={id} className={`px-3 py-1.5 ${br}`}>
+                              <div className="font-medium text-stone-800 truncate max-w-[300px]" title={item.name}>{item.name}</div>
+                            </td>
+                          );
+                        case "size":
+                          return <td key={id} className={`px-3 py-1.5 text-xs text-stone-500 ${br}`}>{item.size || "—"}</td>;
+                        case "ref_unit_cd":
+                          return <td key={id} className={`px-3 py-1.5 text-xs text-stone-500 ${br}`}>{(item.ref_unit_cd && unitMap[item.ref_unit_cd]) || "—"}</td>;
+                        case "dept_id":
+                          return <td key={id} className={`px-3 py-1.5 text-xs text-stone-500 truncate ${br}`}>{(item.dept_id && deptMap[item.dept_id]) || "—"}</td>;
+                        case "category_id":
+                          return <td key={id} className={`px-3 py-1.5 text-xs text-stone-500 truncate ${br}`}>{(item.category_id && catMap[item.category_id]) || "—"}</td>;
+                        case "warehouse_location":
+                          return (
+                            <td key={id} className={`px-3 py-1.5 ${br}`} onClick={e => e.stopPropagation()}>
+                              <LocationsCell item={item} scope="warehouse"
+                                locs={locMap[item.id]}
+                                onChange={() => setLocalTick(t => t + 1)} />
+                            </td>
+                          );
+                        case "store_location":
+                          return (
+                            <td key={id} className={`px-3 py-1.5 ${br}`} onClick={e => e.stopPropagation()}>
+                              <LocationsCell item={item} scope="store"
+                                locs={srLocMap[item.id]}
+                                onChange={() => setLocalTick(t => t + 1)} />
+                            </td>
+                          );
+                        case "retail_price":
+                          return (
+                            <td key={id} className={`px-3 py-1.5 text-center text-stone-600 tabular-nums text-xs ${br}`} onClick={e => e.stopPropagation()}>
+                              <InlinePrice value={item.retail_price}
+                                onSave={async (val) => {
+                                  await qry("local_items", { update: { retail_price: val }, match: { id: item.id } });
+                                  setLocalTick(t => t + 1);
+                                }} />
+                            </td>
+                          );
+                        case "wholesale_case_price":
+                          return (
+                            <td key={id} className={`px-3 py-1.5 text-center text-stone-600 tabular-nums text-xs ${br}`} onClick={e => e.stopPropagation()}>
+                              <InlinePrice value={item.wholesale_case_price}
+                                onSave={async (val) => {
+                                  await qry("local_items", { update: { wholesale_case_price: val }, match: { id: item.id } });
+                                  setLocalTick(t => t + 1);
+                                }} />
+                            </td>
+                          );
+                        case "cases_on_hand":
+                          return (
+                            <td key={id} className={`px-3 py-1.5 text-center font-bold tabular-nums ${br} ${isLow ? "text-red-600" : qty > 0 ? "text-stone-700" : "text-stone-300"}`}>
+                              <div className="leading-tight">{qty || "—"}</div>
+                              {units != null && (
+                                <div className="text-[10px] font-normal text-stone-400 leading-tight">{units} un</div>
+                              )}
+                            </td>
+                          );
+                        case "expiration_date":
+                          return (
+                            <td key={id} className={`px-3 py-1.5 text-center text-[11px] tabular-nums ${br} ${isExpired ? "text-red-600 font-bold" : "text-stone-500"}`} onClick={e => e.stopPropagation()}>
+                              <InlineDate value={item.expiration_date}
+                                onSave={async (val) => {
+                                  await qry("local_items", { update: { expiration_date: val || null }, match: { id: item.id } });
+                                  setLocalTick(t => t + 1);
+                                }} />
+                            </td>
+                          );
+                        case "created_at":
+                          return <td key={id} className={`px-3 py-1.5 text-center text-[11px] text-stone-500 tabular-nums ${br}`}>{fmtShortDate(item.created_at)}</td>;
+                        case "updated_at":
+                          return <td key={id} className={`px-3 py-1.5 text-center text-[11px] text-stone-500 tabular-nums ${br}`}>{fmtShortDate(item.updated_at)}</td>;
+                        default: return null;
+                      }
+                    })}
                     <td className="px-2 py-1.5 text-center">
                       <button onClick={(e) => handleDelete(e, item)} className="text-stone-300 hover:text-red-500 transition-colors text-xs" title="Remove">✕</button>
                     </td>

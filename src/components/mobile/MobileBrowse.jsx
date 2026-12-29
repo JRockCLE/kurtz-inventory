@@ -8,13 +8,24 @@ import MobileItemEdit from "./MobileItemEdit";
 // re-fetches the full enriched record via checkBarcodeInSystem and opens
 // MobileItemEdit, so edits round-trip through the same path as Lookup.
 
+const SORT_OPTIONS = [
+  { id: "name-asc",        label: "Item Name (A–Z)",     sortBy: "name",         sortDir: "asc"  },
+  { id: "mfg-asc",         label: "Manufacturer",        sortBy: "mfg_id",       sortDir: "asc"  },
+  { id: "created-desc",    label: "Most Recently Added", sortBy: "created_at",   sortDir: "desc" },
+  { id: "updated-desc",    label: "Most Recently Edited",sortBy: "updated_at",   sortDir: "desc" },
+];
+
 export default function MobileBrowse() {
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [productType, setProductType] = useState(null);
+  const [sortId, setSortId] = useState("name-asc");
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [selected, setSelected] = useState(null);
   const [opening, setOpening] = useState(false);
+
+  const sort = SORT_OPTIONS.find(s => s.id === sortId) || SORT_OPTIONS[0];
 
   // Debounce search typing.
   useEffect(() => {
@@ -23,7 +34,7 @@ export default function MobileBrowse() {
   }, [searchInput]);
 
   const { items, total, loading, pageSize } = useLocalItems({
-    search, page, productType,
+    search, page, productType, sortBy: sort.sortBy, sortDir: sort.sortDir,
   });
   const totalPages = Math.ceil(total / pageSize);
 
@@ -61,21 +72,49 @@ export default function MobileBrowse() {
             className="w-full pl-9 pr-3 py-2.5 border border-stone-300 rounded-xl text-base focus:outline-none focus:ring-2 focus:ring-amber-500" />
         </div>
 
-        <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
-          {[
-            { v: null,      label: "All",     active: "bg-stone-700 text-white" },
-            { v: "dry",     label: "Dry",     active: "bg-amber-600 text-white" },
-            { v: "cooler",  label: "Cooler",  active: "bg-blue-600 text-white" },
-            { v: "freezer", label: "Freezer", active: "bg-green-600 text-white" },
-          ].map(c => (
-            <button key={c.label}
-              onClick={() => { setProductType(c.v); setPage(0); }}
-              className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-bold uppercase tracking-wide transition-colors ${
-                productType === c.v ? c.active : "bg-stone-100 text-stone-600 active:bg-stone-200"
-              }`}>
-              {c.label}
+        <div className="flex items-center gap-2">
+          <div className="flex gap-1.5 overflow-x-auto no-scrollbar flex-1">
+            {[
+              { v: null,      label: "All",     active: "bg-stone-700 text-white" },
+              { v: "dry",     label: "Dry",     active: "bg-amber-600 text-white" },
+              { v: "cooler",  label: "Cooler",  active: "bg-blue-600 text-white" },
+              { v: "freezer", label: "Freezer", active: "bg-green-600 text-white" },
+            ].map(c => (
+              <button key={c.label}
+                onClick={() => { setProductType(c.v); setPage(0); }}
+                className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-bold uppercase tracking-wide transition-colors ${
+                  productType === c.v ? c.active : "bg-stone-100 text-stone-600 active:bg-stone-200"
+                }`}>
+                {c.label}
+              </button>
+            ))}
+          </div>
+          <div className="relative shrink-0">
+            <button type="button"
+              onClick={() => setSortMenuOpen(o => !o)}
+              className="px-3 py-1.5 rounded-full text-xs font-bold bg-stone-100 text-stone-700 active:bg-stone-200 flex items-center gap-1 whitespace-nowrap">
+              <span>Sort</span>
+              <span className="text-stone-400">▾</span>
             </button>
-          ))}
+            {sortMenuOpen && (
+              <>
+                <div className="fixed inset-0 z-30" onClick={() => setSortMenuOpen(false)} />
+                <div className="absolute right-0 top-full mt-1 bg-white border border-stone-200 rounded-xl shadow-lg z-40 min-w-[220px] py-1">
+                  <div className="px-3 py-1.5 text-[10px] font-bold text-stone-400 uppercase tracking-wider">Sort by</div>
+                  {SORT_OPTIONS.map(opt => (
+                    <button key={opt.id}
+                      onClick={() => { setSortId(opt.id); setPage(0); setSortMenuOpen(false); }}
+                      className={`w-full text-left px-3 py-2 text-sm flex items-center justify-between gap-2 ${
+                        sortId === opt.id ? "bg-amber-50 text-amber-800 font-bold" : "text-stone-700 active:bg-stone-50"
+                      }`}>
+                      <span>{opt.label}</span>
+                      {sortId === opt.id && <span className="text-amber-600">✓</span>}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
 

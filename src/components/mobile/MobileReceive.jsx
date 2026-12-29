@@ -6,6 +6,8 @@ import {
   addItemLocation,
   searchLocations,
   searchLocalItems,
+  searchVendors,
+  searchUnits,
   uploadPhoto,
 } from "../../lib/hooks";
 import SearchSelect from "../SearchSelect";
@@ -47,15 +49,18 @@ export default function MobileReceive() {
   const [cameraError, setCameraError] = useState(null);
   const [status, setStatus] = useState(null);   // { type, item, upc, message }
   const [conflict, setConflict] = useState(null); // { location, excludeItemId, mode } | null
-  // Optional "fill in details" section for the unknown-item flow.
-  // Collapsed by default; expands to let the dock worker type product
-  // info that pre-fills the desktop processor.
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const [detName, setDetName] = useState("");
-  const [detMfg, setDetMfg] = useState("");
-  const [detSize, setDetSize] = useState("");
-  const [detUnit, setDetUnit] = useState("");
-  const [detType, setDetType] = useState("");
+  // Not-found flow has two modes (matches desktop Quick Add):
+  //   "later" — take photos + minimal info, queue for desktop processor
+  //   "now"   — type full product details now, create the local_items row
+  const [notFoundMode, setNotFoundMode] = useState("later");
+  const [caseSize, setCaseSize] = useState("");       // units/case
+  const [nowName, setNowName] = useState("");
+  const [nowMfgId, setNowMfgId] = useState("");
+  const [nowMfgName, setNowMfgName] = useState("");
+  const [nowSize, setNowSize] = useState("");
+  const [nowUnitCd, setNowUnitCd] = useState("");
+  const [nowUnitName, setNowUnitName] = useState("");
+  const [nowCaseCost, setNowCaseCost] = useState("");
   const [location, setLocation] = useState("");
   const [qty, setQty] = useState("");
   const [expDate, setExpDate] = useState("");
@@ -81,8 +86,10 @@ export default function MobileReceive() {
     setExpDate("");
     setPhotos([]);
     setNotes("");
-    setDetailsOpen(false);
-    setDetName(""); setDetMfg(""); setDetSize(""); setDetUnit(""); setDetType("");
+    setNotFoundMode("later");
+    setCaseSize("");
+    setNowName(""); setNowMfgId(""); setNowMfgName(""); setNowSize("");
+    setNowUnitCd(""); setNowUnitName(""); setNowCaseCost("");
     focusScan();
   }, [focusScan]);
 
@@ -437,19 +444,7 @@ export default function MobileReceive() {
       }
 
       const qtyNum = qty ? parseInt(qty) : null;
-
-      // Only include the typed-details blob if the user actually filled
-      // any of it in — leaving the column null keeps the desktop
-      // processor behaviour unchanged for the common no-details case.
-      const detailsFilled = [detName, detMfg, detSize, detUnit, detType]
-        .some(v => (v || "").trim());
-      const item_details = detailsFilled ? {
-        name: detName.trim() || null,
-        mfg_name: detMfg.trim() || null,
-        size: detSize.trim() || null,
-        unit_name: detUnit.trim() || null,
-        product_type: detType || null,
-      } : null;
+      const cs = caseSize ? parseInt(caseSize) : null;
 
       await qry("unprocessed_items", {
         insert: {
@@ -457,18 +452,76 @@ export default function MobileReceive() {
           warehouse_location: location || null,
           expiration_date: expDate && expDate.trim() ? expDate : null,
           cases_received: qtyNum,
+          case_size: cs,
           photos: photoUrls,
           notes: notes.trim() || null,
-          item_details,
         },
       });
 
       setLog(prev => [{
-        name: detName.trim() || `UPC ${status.upc}`, upc: status.upc,
+        name: `UPC ${status.upc}`, upc: status.upc,
         location: location || "—", qty: qtyNum, type: "unprocessed",
         photos: photoUrls.length, time: new Date(),
       }, ...prev].slice(0, 20));
       showToast("Queued for processing", "amber");
+      resetForm();
+    } catch (err) {
+      showToast(`Save failed: ${err.message}`, "red");
+    }
+    setSaving(false);
+  };
+
+  // Enter Details Now — bypass unprocessed_items and insert a full
+  // local_items row directly.
+  const saveNow = async () => {
+    if (!status?.upc) return;
+    if (!nowName.trim()) { showToast("Item Name is required", "red"); return; }
+    setSaving(true);
+    try {
+      const photoUrls = [];
+      for (const p of photos) {
+        const url = await uploadPhoto(p.file, status.upc);
+        photoUrls.push(url);
+      }
+      const qtyNum = qty ? parseInt(qty) : 0;
+      const cs = caseSize ? parseInt(caseSize) : null;
+      const unitCost = nowCaseCost && cs
+        ? parseFloat((parseFloat(nowCaseCost) / cs).toFixed(2))
+        : null;
+      const trimmedLoc = location?.trim();
+
+      const [newItem] = await qry("local_items", {
+        insert: {
+          upc: status.upc,
+          name: nowName.trim(),
+          mfg_id: nowMfgId ? parseInt(nowMfgId) : null,
+          size: nowSize.trim() || null,
+          ref_unit_cd: nowUnitCd ? parseInt(nowUnitCd) : null,
+          product_type: productType || "dry",
+          case_size: cs,
+          cost: unitCost,
+          warehouse_location: trimmedLoc || null,
+          expiration_date: expDate || null,
+          notes: notes.trim() || null,
+          photos: photoUrls,
+          default_photo: photoUrls[0] || null,
+          cases_on_hand: qtyNum,
+          sync_status: "local",
+          created_by: "MobileReceive",
+          active_yn: "Y",
+        },
+      });
+      if (trimmedLoc && newItem?.id) {
+        try { await addItemLocation(newItem.id, trimmedLoc, true); } catch {}
+      }
+
+      setLog(prev => [{
+        name: nowName.trim(), upc: status.upc,
+        location: trimmedLoc || "—", qty: qtyNum || null,
+        type: "created",
+        time: new Date(),
+      }, ...prev].slice(0, 20));
+      showToast(`Added ${nowName.trim()}`);
       resetForm();
     } catch (err) {
       showToast(`Save failed: ${err.message}`, "red");
@@ -737,80 +790,98 @@ export default function MobileReceive() {
           </div>
         )}
 
-        {/* Unknown item form — same fields as known, saves to Unprocessed */}
+        {/* Unknown item form — choose between Save for Later and Add Now */}
         {notFound && (
           <div className="px-3 pt-3 space-y-4">
-            <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-              Not in system — this will be queued for processing. Photos help identify it later.
+            {/* Mode selector (matches desktop Quick Add) */}
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => setNotFoundMode("later")}
+                className={`py-2.5 rounded-xl text-xs font-bold transition-colors leading-tight ${
+                  notFoundMode === "later" ? "bg-amber-600 text-white" : "bg-white border border-amber-300 text-amber-700 active:bg-amber-100"
+                }`}>
+                📷 Take Photo &<br />Enter Details Later
+              </button>
+              <button type="button" onClick={() => setNotFoundMode("now")}
+                className={`py-2.5 rounded-xl text-xs font-bold transition-colors leading-tight ${
+                  notFoundMode === "now" ? "bg-amber-600 text-white" : "bg-white border border-amber-300 text-amber-700 active:bg-amber-100"
+                }`}>
+                ✏️ Enter Details<br />Now
+              </button>
             </div>
 
-            <Field label="Qty (cases)">
-              <QtyStepper value={qty} onChange={setQty} />
-            </Field>
+            {notFoundMode === "later" && (
+              <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                Not in system — this will be queued for processing. Photos help identify it later.
+              </div>
+            )}
 
-            <Field label="Expiration">
-              <input type="date" value={expDate}
-                onChange={e => setExpDate(e.target.value)}
-                className={inputCls} />
-            </Field>
-
-            <Field label="Warehouse Location">
-              <SearchSelect value={location} displayValue={location}
-                fetchOptions={searchLocations}
-                onSelect={(v) => setLocation(v || "")}
-                placeholder="Type or select location…" />
-            </Field>
-
+            {/* Photos — common to both modes */}
             <Field label="Photos">
               <PhotoRow photos={photos} onAdd={() => photoInputRef.current?.click()} onRemove={removePhoto} tone="amber" />
             </Field>
 
-            <Field label="Notes (optional)">
-              <input type="text" value={notes} onChange={e => setNotes(e.target.value)}
-                placeholder="Product name, flavor, anything helpful…"
-                className={inputCls} />
-            </Field>
-
-            {/* Optional: type item details right here instead of leaving
-                them for the desktop processor. Collapsed by default. */}
-            <button type="button" onClick={() => setDetailsOpen(o => !o)}
-              className="w-full py-2.5 bg-stone-100 text-stone-700 rounded-xl text-sm font-bold active:bg-stone-200 flex items-center justify-center gap-2">
-              <span>{detailsOpen ? "▾" : "▸"}</span>
-              {detailsOpen ? "Hide item details" : "Fill in item details (optional)"}
-            </button>
-
-            {detailsOpen && (
-              <div className="bg-white border border-stone-200 rounded-xl p-3 space-y-3">
-                <Field label="Item Name">
-                  <input type="text" value={detName}
-                    onChange={e => setDetName(e.target.value)}
-                    onFocus={e => e.target.select()}
-                    placeholder="e.g. Cocoa Crunchers"
-                    className={inputCls} />
-                </Field>
-                <Field label="Manufacturer">
-                  <input type="text" value={detMfg}
-                    onChange={e => setDetMfg(e.target.value)}
-                    onFocus={e => e.target.select()}
-                    placeholder="e.g. Essential Everyday"
-                    className={inputCls} />
+            {notFoundMode === "later" ? (
+              <>
+                <Field label="Qty (cases)">
+                  <QtyStepper value={qty} onChange={setQty} />
                 </Field>
                 <div className="grid grid-cols-2 gap-3">
-                  <Field label="Size">
-                    <input type="text" value={detSize}
-                      onChange={e => setDetSize(e.target.value)}
-                      onFocus={e => e.target.select()}
-                      placeholder="11.5"
-                      className={inputCls} />
+                  <Field label="Units / Case">
+                    <input type="number" inputMode="numeric" className={inputCls}
+                      value={caseSize} onChange={e => setCaseSize(e.target.value)}
+                      onFocus={e => e.target.select()} placeholder="e.g. 12" />
                   </Field>
-                  <Field label="Unit">
-                    <input type="text" value={detUnit}
-                      onChange={e => setDetUnit(e.target.value)}
-                      onFocus={e => e.target.select()}
-                      placeholder="oz"
+                  <Field label="Expiration">
+                    <input type="date" value={expDate}
+                      onChange={e => setExpDate(e.target.value)}
                       className={inputCls} />
                   </Field>
                 </div>
+                <Field label="Warehouse Location">
+                  <SearchSelect value={location} displayValue={location}
+                    fetchOptions={searchLocations}
+                    onSelect={(v) => setLocation(v || "")}
+                    placeholder="Type or select location…" />
+                </Field>
+                <Field label="Notes (optional)">
+                  <input type="text" value={notes} onChange={e => setNotes(e.target.value)}
+                    placeholder="Product name, flavor, anything helpful…"
+                    className={inputCls} />
+                </Field>
+              </>
+            ) : (
+              <>
+                <Field label="Manufacturer">
+                  <SearchSelect value={nowMfgId} displayValue={nowMfgName}
+                    fetchOptions={searchVendors}
+                    onSelect={(val, label) => { setNowMfgId(val || ""); setNowMfgName(label || ""); }}
+                    placeholder="Search vendors…" />
+                </Field>
+                <Field label="Item Name *">
+                  <input className={inputCls} value={nowName}
+                    onChange={e => setNowName(e.target.value)}
+                    onFocus={e => e.target.select()}
+                    placeholder="e.g. Cocoa Crunchers" />
+                </Field>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Size">
+                    <input className={inputCls} value={nowSize}
+                      onChange={e => setNowSize(e.target.value)}
+                      onFocus={e => e.target.select()}
+                      placeholder="11.5" />
+                  </Field>
+                  <Field label="Unit">
+                    <SearchSelect value={nowUnitCd} displayValue={nowUnitName}
+                      fetchOptions={searchUnits}
+                      onSelect={(val, label) => { setNowUnitCd(val || ""); setNowUnitName(label || ""); }}
+                      placeholder="oz, lb, ea…" />
+                  </Field>
+                </div>
+                <Field label="Expiration">
+                  <input type="date" value={expDate}
+                    onChange={e => setExpDate(e.target.value)}
+                    className={inputCls} />
+                </Field>
                 <Field label="Type">
                   <div className="grid grid-cols-3 gap-2">
                     {[
@@ -819,19 +890,46 @@ export default function MobileReceive() {
                       { v: "freezer", label: "Freezer", active: "bg-green-600" },
                     ].map(o => (
                       <button key={o.v} type="button"
-                        onClick={() => setDetType(detType === o.v ? "" : o.v)}
+                        onClick={() => setProductType(o.v)}
                         className={`py-2.5 rounded-xl text-sm font-bold transition-colors ${
-                          detType === o.v ? `${o.active} text-white` : "bg-stone-100 text-stone-700 active:bg-stone-200"
+                          productType === o.v ? `${o.active} text-white` : "bg-stone-100 text-stone-700 active:bg-stone-200"
                         }`}>
                         {o.label}
                       </button>
                     ))}
                   </div>
                 </Field>
-                <div className="text-[10px] text-stone-400">
-                  Everything here is optional. Whatever you fill in pre-fills the desktop processor so it doesn't have to be retyped.
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Units / Case">
+                    <input type="number" inputMode="numeric" className={inputCls}
+                      value={caseSize} onChange={e => setCaseSize(e.target.value)}
+                      onFocus={e => e.target.select()} placeholder="12" />
+                  </Field>
+                  <Field label="Case Cost">
+                    <div className="relative">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400">$</span>
+                      <input type="number" step="0.01" inputMode="decimal"
+                        className={`${inputCls} pl-7`}
+                        value={nowCaseCost} onChange={e => setNowCaseCost(e.target.value)}
+                        onFocus={e => e.target.select()} placeholder="0.00" />
+                    </div>
+                  </Field>
                 </div>
-              </div>
+                <Field label="Qty (cases received)">
+                  <QtyStepper value={qty} onChange={setQty} />
+                </Field>
+                <Field label="Warehouse Location">
+                  <SearchSelect value={location} displayValue={location}
+                    fetchOptions={searchLocations}
+                    onSelect={(v) => setLocation(v || "")}
+                    placeholder="Type or select location…" />
+                </Field>
+                <Field label="Notes (optional)">
+                  <input type="text" value={notes} onChange={e => setNotes(e.target.value)}
+                    placeholder="Anything else worth noting…"
+                    className={inputCls} />
+                </Field>
+              </>
             )}
           </div>
         )}
@@ -875,10 +973,16 @@ export default function MobileReceive() {
               {saving ? "Adding…" : location ? "Add" : "Add (no location)"}
             </button>
           )}
-          {notFound && (
+          {notFound && notFoundMode === "later" && (
             <button onClick={saveUnprocessed} disabled={saving}
               className="flex-1 py-3 bg-amber-600 text-white rounded-xl text-base font-bold active:bg-amber-700 disabled:opacity-50">
               {saving ? "Saving…" : "Save for Later"}
+            </button>
+          )}
+          {notFound && notFoundMode === "now" && (
+            <button onClick={saveNow} disabled={saving || !nowName.trim()}
+              className="flex-1 py-3 bg-green-600 text-white rounded-xl text-base font-bold active:bg-green-700 disabled:opacity-50">
+              {saving ? "Adding…" : "Add Item"}
             </button>
           )}
         </div>
