@@ -410,48 +410,6 @@ export function useOrders() {
   return { orders, loading, refresh };
 }
 
-// ─── For each order id, return "dry" | "cooler" | "freezer" | "mixed" ───
-export async function fetchOrderTypes(orderIds) {
-  if (!orderIds.length) return {};
-  const headers = { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, "Accept-Profile": "public" };
-  const all = [];
-  const batch = 1000;
-  let offset = 0;
-  while (true) {
-    const res = await fetch(
-      `${SB_URL}/rest/v1/store_order_items?order_id=in.(${orderIds.join(",")})&select=order_id,item_id`,
-      { headers: { ...headers, Range: `${offset}-${offset + batch - 1}` } }
-    );
-    const data = await res.json();
-    if (!Array.isArray(data) || data.length === 0) break;
-    all.push(...data);
-    if (data.length < batch) break;
-    offset += batch;
-  }
-  const itemIds = [...new Set(all.map(r => r.item_id).filter(Boolean))];
-  let typeById = {};
-  if (itemIds.length) {
-    const items = await qry("local_items", {
-      select: "id,product_type",
-      filters: `id=in.(${itemIds.join(",")})`,
-    });
-    typeById = Object.fromEntries(items.map(i => [i.id, i.product_type]));
-  }
-  const setsByOrder = {};
-  all.forEach(r => {
-    const t = typeById[r.item_id];
-    if (!t) return;
-    if (!setsByOrder[r.order_id]) setsByOrder[r.order_id] = new Set();
-    setsByOrder[r.order_id].add(t);
-  });
-  const summary = {};
-  Object.keys(setsByOrder).forEach(oid => {
-    const types = [...setsByOrder[oid]];
-    summary[oid] = types.length > 1 ? "mixed" : types[0];
-  });
-  return summary;
-}
-
 // ─── Fetch all local items for Store Needs print ───
 export async function fetchItemsForNeeds() {
   const allItems = [];

@@ -156,7 +156,20 @@ function DesktopApp() {
     setSelectedRecvDoc(null);
   };
 
-  const handleEditItem = (item) => { setEditItem(item); setShowEditModal(true); };
+  const [editNav, setEditNav] = useState(null);  // { siblings, index } | null
+  const handleEditItem = (item, idx, siblings) => {
+    setEditItem(item);
+    setEditNav(idx != null && siblings ? { siblings, index: idx } : null);
+    setShowEditModal(true);
+  };
+  const navigateEdit = (delta) => {
+    if (!editNav) return;
+    const newIdx = editNav.index + delta;
+    const next = editNav.siblings[newIdx];
+    if (!next) return;
+    setEditItem(next);
+    setEditNav({ ...editNav, index: newIdx });
+  };
   const handleAddItem  = () => { setEditItem(null); setShowEditModal(true); };
   const handleEditSave = () => { setShowEditModal(false); setEditItem(null); setItemsRefresh(t => t + 1); data.refresh(); };
 
@@ -333,7 +346,9 @@ function DesktopApp() {
 
       {showEditModal && (
         <ItemModal item={editItem} categories={data.categories} depts={data.depts} vendors={[]} units={data.units}
-          onClose={() => { setShowEditModal(false); setEditItem(null); }} onSave={handleEditSave} />
+          onClose={() => { setShowEditModal(false); setEditItem(null); setEditNav(null); }} onSave={handleEditSave}
+          onPrev={editNav && editNav.index > 0 ? () => navigateEdit(-1) : null}
+          onNext={editNav && editNav.index < editNav.siblings.length - 1 ? () => navigateEdit(1) : null} />
       )}
 
       {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}

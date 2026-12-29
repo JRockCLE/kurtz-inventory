@@ -12,7 +12,7 @@ import { imgUrl } from "../../lib/helpers";
 //   initialIndex:  which photo to open on (defaults to 0)
 //   onClose:       () => void
 
-export default function PhotoLightbox({ open, photos, initialIndex = 0, onClose }) {
+export default function PhotoLightbox({ open, photos, initialIndex = 0, onClose, onEdit }) {
   const [idx, setIdx] = useState(initialIndex);
   const [loaded, setLoaded] = useState(false);
 
@@ -55,11 +55,19 @@ export default function PhotoLightbox({ open, photos, initialIndex = 0, onClose 
         <div className="text-sm font-semibold tabular-nums">
           {photos.length > 1 ? `${idx + 1} / ${photos.length}` : ""}
         </div>
-        <button type="button" onClick={onClose}
-          aria-label="Close"
-          className="w-10 h-10 flex items-center justify-center rounded-lg bg-white/10 active:bg-white/20 text-xl">
-          ✕
-        </button>
+        <div className="flex items-center gap-2">
+          {onEdit && (
+            <button type="button" onClick={() => onEdit(idx, url)}
+              className="px-3 h-10 rounded-lg bg-white/10 active:bg-white/20 text-sm font-semibold">
+              Edit
+            </button>
+          )}
+          <button type="button" onClick={onClose}
+            aria-label="Close"
+            className="w-10 h-10 flex items-center justify-center rounded-lg bg-white/10 active:bg-white/20 text-xl">
+            ✕
+          </button>
+        </div>
       </div>
 
       {/* Image stage */}

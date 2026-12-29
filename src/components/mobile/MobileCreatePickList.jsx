@@ -204,6 +204,7 @@ function Builder({ lines, setLines, onSaved }) {
       warehouse_location: primary,
       cases_requested: qty,
       notes: staging.notes?.trim() || null,
+      product_type: it.product_type || null,
     };
     setLines(prev => [line, ...prev]);
     setStaging(null);
@@ -237,6 +238,7 @@ function Builder({ lines, setLines, onSaved }) {
         warehouse_location: l.warehouse_location,
         cases_requested: l.cases_requested,
         notes: l.notes,
+        product_type: l.product_type,
       }));
       await qry("store_order_items", { insert: rows });
       onSaved(order.id);

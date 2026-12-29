@@ -285,7 +285,7 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
               <th colSpan={5} className="px-2 py-1 text-left border-r border-stone-500/50">Item Info</th>
               <th colSpan={2} className="px-2 py-1 text-left border-r border-stone-500/50">Categorization</th>
               <th colSpan={2} className="px-2 py-1 text-left border-r border-stone-500/50">Location</th>
-              <th colSpan={3} className="px-2 py-1 text-left border-r border-stone-500/50">Pricing &amp; Stock</th>
+              <th colSpan={4} className="px-2 py-1 text-left border-r border-stone-500/50">Pricing &amp; Stock</th>
               <th className="px-2 py-1 text-center w-[35px]"></th>
               <th className="bg-stone-700"></th>
             </tr>
@@ -302,6 +302,7 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
               <ColHead col="warehouse_location" className="text-left w-[100px]">WH Locations</ColHead>
               <ColHead col="store_location" className="text-left w-[100px] border-r border-stone-200">SR Locations</ColHead>
               <ColHead col="retail_price" className="text-center w-[65px]">Price</ColHead>
+              <ColHead col="wholesale_case_price" className="text-center w-[80px]">Whlsl Case</ColHead>
               <ColHead col="cases_on_hand" className="text-center w-[55px]">Cases</ColHead>
               <ColHead col="expiration_date" className="text-center w-[70px] border-r border-stone-200">Exp</ColHead>
               <StaticHead className="text-center w-[35px]"></StaticHead>
@@ -310,9 +311,9 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
           </thead>
           <tbody>
             {loading && items.length === 0 ? (
-              <tr><td colSpan={14} className="px-4 py-8 text-center text-stone-400">Loading...</td></tr>
+              <tr><td colSpan={15} className="px-4 py-8 text-center text-stone-400">Loading...</td></tr>
             ) : items.length === 0 ? (
-              <tr><td colSpan={14} className="px-4 py-12 text-center text-stone-400">
+              <tr><td colSpan={15} className="px-4 py-12 text-center text-stone-400">
                 {search ? "No items match your search" : "No items in the system yet. Use the Receiving tab to add items."}
               </td></tr>
             ) : (
@@ -325,7 +326,7 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
                 const mfgShort = mfgRaw.length > 16 ? mfgRaw.slice(0, 14) + "…" : mfgRaw;
 
                 return (
-                  <tr key={item.id} onClick={() => onEdit?.(item)}
+                  <tr key={item.id} onClick={() => onEdit?.(item, i, items)}
                     className={`border-b border-stone-100 hover:bg-amber-50/70 transition-colors cursor-pointer ${i % 2 ? "bg-stone-50/40" : "bg-white"}`}>
                     <td className="px-3 py-1.5">
                       <div className="text-[11px] text-stone-500 font-mono truncate max-w-[110px]" title={item.upc || ""}>{item.upc || "—"}</div>
@@ -352,6 +353,13 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
                       <InlinePrice value={item.retail_price}
                         onSave={async (v) => {
                           await qry("local_items", { update: { retail_price: v }, match: { id: item.id } });
+                          setLocalTick(t => t + 1);
+                        }} />
+                    </td>
+                    <td className="px-3 py-1.5 text-center text-stone-600 tabular-nums text-xs" onClick={e => e.stopPropagation()}>
+                      <InlinePrice value={item.wholesale_case_price}
+                        onSave={async (v) => {
+                          await qry("local_items", { update: { wholesale_case_price: v }, match: { id: item.id } });
                           setLocalTick(t => t + 1);
                         }} />
                     </td>

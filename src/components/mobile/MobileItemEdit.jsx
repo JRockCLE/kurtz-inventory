@@ -11,6 +11,7 @@ import { imgUrl, fmt$, prefixColorClass } from "../../lib/helpers";
 import SearchSelect from "../SearchSelect";
 import LocationConflictModal from "./LocationConflictModal";
 import PhotoLightbox from "./PhotoLightbox";
+import MobilePhotoEditor from "./MobilePhotoEditor";
 
 // ─── MobileItemEdit ───────────────────────────────────────────────────
 // Tabbed mobile form for editing an existing local_items row. Tabs:
@@ -224,6 +225,7 @@ function OverviewView({
   const [unitName, setUnitName] = useState("");
   const [uploading, setUploading] = useState(false);
   const [lightbox, setLightbox] = useState(null); // { index } | null
+  const [editor, setEditor] = useState(null);     // { index, url } | null
   const fileRef = useRef(null);
 
   // Store locations aren't loaded by checkBarcodeInSystem, so fetch
@@ -288,6 +290,24 @@ function OverviewView({
     } catch {}
     setUploading(false);
     e.target.value = "";
+  };
+
+  // Replace the edited photo in-place in the photos array. If the edited
+  // one was the default, update default_photo to the new URL too.
+  const handleSaveEdit = async (blob) => {
+    if (!editor) return;
+    const file = new File([blob], `edit-${Date.now()}.jpg`, { type: "image/jpeg" });
+    const newUrl = await uploadPhoto(file, item.upc);
+    const oldUrl = editor.url;
+    const nextPhotos = photos.map(u => u === oldUrl ? newUrl : u);
+    const nextDefault = defaultPhoto === oldUrl ? newUrl : defaultPhoto;
+    await qry("local_items", {
+      update: { photos: nextPhotos, default_photo: nextDefault },
+      match: { id: item.id },
+    });
+    setEditor(null);
+    setLightbox(null);
+    reload?.();
   };
 
   return (
@@ -444,7 +464,13 @@ function OverviewView({
         open={!!lightbox}
         photos={photos}
         initialIndex={lightbox?.index ?? 0}
-        onClose={() => setLightbox(null)} />
+        onClose={() => setLightbox(null)}
+        onEdit={(index, url) => setEditor({ index, url })} />
+      <MobilePhotoEditor
+        open={!!editor}
+        src={editor?.url}
+        onCancel={() => setEditor(null)}
+        onSave={handleSaveEdit} />
     </div>
   );
 }
@@ -935,6 +961,7 @@ function PhotosTab({ item, reload }) {
   const [defaultPhoto, setDefaultPhoto] = useState(item.default_photo || null);
   const [uploading, setUploading] = useState(false);
   const [lightbox, setLightbox] = useState(null);  // { index } | null
+  const [editor, setEditor] = useState(null);      // { index, url } | null
 
   useEffect(() => {
     setPhotos(item.photos || []);
@@ -947,6 +974,20 @@ function PhotosTab({ item, reload }) {
       match: { id: item.id },
     });
     reload?.();
+  };
+
+  const handleSaveEdit = async (blob) => {
+    if (!editor) return;
+    const file = new File([blob], `edit-${Date.now()}.jpg`, { type: "image/jpeg" });
+    const newUrl = await uploadPhoto(file, item.upc);
+    const oldUrl = editor.url;
+    const nextPhotos = photos.map(u => u === oldUrl ? newUrl : u);
+    const nextDefault = defaultPhoto === oldUrl ? newUrl : defaultPhoto;
+    setPhotos(nextPhotos);
+    setDefaultPhoto(nextDefault);
+    setEditor(null);
+    setLightbox(null);
+    await persist(nextPhotos, nextDefault);
   };
 
   const handleAdd = async (e) => {
@@ -1022,7 +1063,13 @@ function PhotosTab({ item, reload }) {
         open={!!lightbox}
         photos={photos}
         initialIndex={lightbox?.index ?? 0}
-        onClose={() => setLightbox(null)} />
+        onClose={() => setLightbox(null)}
+        onEdit={(index, url) => setEditor({ index, url })} />
+      <MobilePhotoEditor
+        open={!!editor}
+        src={editor?.url}
+        onCancel={() => setEditor(null)}
+        onSave={handleSaveEdit} />
     </div>
   );
 }

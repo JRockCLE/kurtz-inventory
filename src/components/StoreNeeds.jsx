@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, memo } from "react";
-import { qry, fetchItemsForNeeds, fetchOrderTypes } from "../lib/hooks";
+import { qry, fetchItemsForNeeds } from "../lib/hooks";
 import { prefixColorClass } from "../lib/helpers";
 
 const TYPE_BADGE = {
@@ -267,6 +267,7 @@ function StoreListForm({ data, onDone, orderId: initialOrderId, readOnly = false
             warehouse_location: item?.warehouse_location || null,
             cases_requested: quantities[id] || 0,
             notes: itemNotes[id]?.trim() || null,
+            product_type: item?.product_type || null,
           };
         });
         await qry("store_order_items", { insert: oi });
@@ -505,27 +506,18 @@ export default function StoreNeeds({ data, onSubmitOrder }) {
   const [view, setView] = useState("list"); // "list", "create", or orderId number
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [typeMap, setTypeMap] = useState({});
-
   const load = useCallback(() => {
     setLoading(true);
+    // product_type_summary is denormalized onto store_orders via trigger
+    // (migration 0015) — no extra lookup needed for dept badges.
     qry("store_orders", {
-      select: "id,status,notes,created_at,created_by",
+      select: "id,status,notes,created_at,created_by,product_type_summary",
       order: "created_at.desc",
       limit: 500,
     }).then(setOrders).catch(console.error).finally(() => setLoading(false));
   }, []);
 
   useEffect(() => { load(); }, [load]);
-
-  useEffect(() => {
-    if (!orders.length) { setTypeMap({}); return; }
-    let cancelled = false;
-    fetchOrderTypes(orders.map(o => o.id))
-      .then(s => { if (!cancelled) setTypeMap(s); })
-      .catch(() => { if (!cancelled) setTypeMap({}); });
-    return () => { cancelled = true; };
-  }, [orders]);
 
   const deleteOrder = async (id) => {
     if (!confirm("Delete this list and its pick list?")) return;
@@ -602,7 +594,7 @@ export default function StoreNeeds({ data, onSubmitOrder }) {
                   </div>
                   <div>
                     {(() => {
-                      const tb = typeMap[o.id] ? TYPE_BADGE[typeMap[o.id]] : null;
+                      const tb = o.product_type_summary ? TYPE_BADGE[o.product_type_summary] : null;
                       return tb ? <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${tb.cls}`}>{tb.label}</span> : null;
                     })()}
                   </div>

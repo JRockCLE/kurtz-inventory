@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from "react";
-import { qry, checkBarcodeInSystem, lookupBarcode, addItemLocation, searchLocations, uploadPhoto } from "../lib/hooks";
+import { qry, checkBarcodeInSystem, lookupBarcode, addItemLocation, searchLocations, searchVendors, searchUnits, uploadPhoto } from "../lib/hooks";
 import SearchSelect from "./SearchSelect";
 import { Html5Qrcode } from "html5-qrcode";
 
@@ -24,6 +24,18 @@ export default function QuickAdd() {
   // Photo state for unprocessed items
   const [photos, setPhotos] = useState([]); // [{ file, preview }]
   const [notes, setNotes] = useState("");
+
+  // Not-found path has two modes:
+  //   "later" — take photos + minimal info, queued for desktop processor
+  //   "now"   — type everything right now, create the local_items row
+  const [notFoundMode, setNotFoundMode] = useState("later");
+  const [nowName, setNowName] = useState("");
+  const [nowMfgId, setNowMfgId] = useState("");
+  const [nowMfgName, setNowMfgName] = useState("");
+  const [nowSize, setNowSize] = useState("");
+  const [nowUnitCd, setNowUnitCd] = useState("");
+  const [nowUnitName, setNowUnitName] = useState("");
+  const [nowCaseCost, setNowCaseCost] = useState("");
 
   const ic = "w-full px-3 py-2 border border-stone-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500";
   const lc = "block text-xs font-semibold text-stone-500 uppercase tracking-wide mb-1";
@@ -67,6 +79,9 @@ export default function QuickAdd() {
     setStatus(null);
     setPhotos([]);
     setNotes("");
+    setNotFoundMode("later");
+    setNowName(""); setNowMfgId(""); setNowMfgName(""); setNowSize("");
+    setNowUnitCd(""); setNowUnitName(""); setNowCaseCost("");
     setTimeout(() => barcodeRef.current?.focus(), 50);
   }, []);
 
@@ -224,6 +239,63 @@ export default function QuickAdd() {
       });
 
       setLog(prev => [{ name: `UPC: ${status.upc}`, upc: status.upc, location: location || "—", type: "unprocessed", photos: photoUrls.length, time: new Date() }, ...prev].slice(0, 50));
+      resetForm();
+    } catch (err) {
+      setStatus({ ...status, type: "error", message: `Error: ${err.message}` });
+    }
+    setSaving(false);
+  };
+
+  // ─── Save as a new local_items row (notFoundMode="now"). The user has
+  // typed enough detail to create the item outright, so we bypass the
+  // unprocessed queue entirely.
+  const saveNow = async () => {
+    if (!status?.upc) return;
+    if (!nowName.trim()) { alert("Item Name is required."); return; }
+    setSaving(true);
+    try {
+      const photoUrls = [];
+      for (const p of photos) {
+        const url = await uploadPhoto(p.file, status.upc);
+        photoUrls.push(url);
+      }
+      const unitCost = nowCaseCost && caseSize
+        ? parseFloat((parseFloat(nowCaseCost) / parseInt(caseSize)).toFixed(2))
+        : null;
+      const trimmedLoc = location?.trim();
+
+      const [newItem] = await qry("local_items", {
+        insert: {
+          upc: status.upc,
+          name: nowName.trim(),
+          mfg_id: nowMfgId ? parseInt(nowMfgId) : null,
+          size: nowSize.trim() || null,
+          ref_unit_cd: nowUnitCd ? parseInt(nowUnitCd) : null,
+          product_type: productType || "dry",
+          case_size: caseSize ? parseInt(caseSize) : null,
+          cost: unitCost,
+          warehouse_location: trimmedLoc || null,
+          expiration_date: expDate && expDate.trim() ? expDate : null,
+          notes: notes.trim() || null,
+          photos: photoUrls,
+          default_photo: photoUrls[0] || null,
+          cases_on_hand: 0,
+          sync_status: "local",
+          created_by: "QuickAdd",
+          active_yn: "Y",
+        },
+      });
+      if (trimmedLoc && newItem?.id) {
+        try { await addItemLocation(newItem.id, trimmedLoc, true); } catch {}
+      }
+
+      setLog(prev => [{
+        name: nowName.trim(), upc: status.upc,
+        location: trimmedLoc || "—",
+        type: "added",
+        photos: photoUrls.length,
+        time: new Date(),
+      }, ...prev].slice(0, 50));
       resetForm();
     } catch (err) {
       setStatus({ ...status, type: "error", message: `Error: ${err.message}` });
@@ -401,13 +473,30 @@ export default function QuickAdd() {
             </div>
           )}
 
-          {/* ─── NOT FOUND: photo capture + location + save ─── */}
+          {/* ─── NOT FOUND: choose Save for Later or Enter Details Now ─── */}
           {status?.type === "notfound" && (
             <div className="space-y-3 bg-amber-50/50 border border-amber-200 rounded-xl p-4">
-              <div className="text-sm font-bold text-amber-800">Take photos and assign a location</div>
-              <p className="text-xs text-amber-600">This item will be saved for later processing. Take photos of the product so it can be added to the system remotely.</p>
+              {/* Mode selector */}
+              <div className="grid grid-cols-2 gap-2">
+                <button type="button" onClick={() => setNotFoundMode("later")}
+                  className={`py-2.5 rounded-lg text-sm font-bold transition-colors ${
+                    notFoundMode === "later" ? "bg-amber-600 text-white" : "bg-white border border-amber-300 text-amber-700 hover:bg-amber-100"
+                  }`}>
+                  📷 Take Photo & Enter Details Later
+                </button>
+                <button type="button" onClick={() => setNotFoundMode("now")}
+                  className={`py-2.5 rounded-lg text-sm font-bold transition-colors ${
+                    notFoundMode === "now" ? "bg-amber-600 text-white" : "bg-white border border-amber-300 text-amber-700 hover:bg-amber-100"
+                  }`}>
+                  ✏️ Enter Details Now
+                </button>
+              </div>
 
-              {/* Photos */}
+              {notFoundMode === "later" && (
+                <p className="text-xs text-amber-600">This item will be saved for later processing. Take photos of the product so it can be added to the system remotely.</p>
+              )}
+
+              {/* Photos (common to both modes) */}
               <div>
                 <label className={lc}>Product Photos</label>
                 <div className="flex gap-2 flex-wrap">
@@ -428,40 +517,126 @@ export default function QuickAdd() {
                 </div>
               </div>
 
-              {/* Units/Case + Exp Date + Location */}
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className={lc}>Units / Case</label>
-                  <input type="number" className={ic} value={caseSize} onChange={e => setCaseSize(e.target.value)} placeholder="e.g., 12" />
-                </div>
-                <div>
-                  <label className={lc}>Expiration Date</label>
-                  <input type="date" className={ic} value={expDate} onChange={e => setExpDate(e.target.value)} />
-                </div>
-                <div>
-                  <label className={lc}>Location</label>
-                  <SearchSelect value={location} displayValue={location}
-                    fetchOptions={searchLocations}
-                    onSelect={(v) => setLocation(v || "")}
-                    placeholder="Type or select location..." />
-                </div>
-              </div>
+              {notFoundMode === "later" ? (
+                <>
+                  {/* Units/Case + Exp Date + Location */}
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className={lc}>Units / Case</label>
+                      <input type="number" className={ic} value={caseSize} onChange={e => setCaseSize(e.target.value)} placeholder="e.g., 12" />
+                    </div>
+                    <div>
+                      <label className={lc}>Expiration Date</label>
+                      <input type="date" className={ic} value={expDate} onChange={e => setExpDate(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className={lc}>Location</label>
+                      <SearchSelect value={location} displayValue={location}
+                        fetchOptions={searchLocations}
+                        onSelect={(v) => setLocation(v || "")}
+                        placeholder="Type or select location..." />
+                    </div>
+                  </div>
 
-              {/* Notes */}
-              <div>
-                <label className={lc}>Notes</label>
-                <input className={ic} value={notes} onChange={e => setNotes(e.target.value)}
-                  placeholder="Optional — product name, size, anything helpful..." />
-              </div>
+                  {/* Notes */}
+                  <div>
+                    <label className={lc}>Notes</label>
+                    <input className={ic} value={notes} onChange={e => setNotes(e.target.value)}
+                      placeholder="Optional — product name, size, anything helpful..." />
+                  </div>
 
-              {/* Save */}
-              <div className="flex gap-2 pt-1">
-                <button onClick={saveUnprocessed} disabled={saving || photos.length === 0}
-                  className="px-5 py-2 bg-amber-600 text-white rounded-lg text-sm font-bold hover:bg-amber-700 disabled:opacity-50">
-                  {saving ? "Saving..." : "Save for Later"}
-                </button>
-                <button onClick={resetForm} className="px-3 py-2 text-sm text-stone-500 hover:text-stone-700">Skip</button>
-              </div>
+                  <div className="flex gap-2 pt-1">
+                    <button onClick={saveUnprocessed} disabled={saving || photos.length === 0}
+                      className="px-5 py-2 bg-amber-600 text-white rounded-lg text-sm font-bold hover:bg-amber-700 disabled:opacity-50">
+                      {saving ? "Saving..." : "Save for Later"}
+                    </button>
+                    <button onClick={resetForm} className="px-3 py-2 text-sm text-stone-500 hover:text-stone-700">Skip</button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Mfg + Item Name */}
+                  <div className="grid grid-cols-[200px_1fr] gap-3">
+                    <div>
+                      <label className={lc}>Manufacturer</label>
+                      <SearchSelect value={nowMfgId} displayValue={nowMfgName}
+                        fetchOptions={searchVendors}
+                        onSelect={(val, label) => { setNowMfgId(val || ""); setNowMfgName(label || ""); }}
+                        placeholder="Type to search..." />
+                    </div>
+                    <div>
+                      <label className={lc}>Item Name *</label>
+                      <input className={ic} value={nowName} onChange={e => setNowName(e.target.value)}
+                        placeholder="e.g., Cocoa Crunchers" />
+                    </div>
+                  </div>
+
+                  {/* Size + Unit + Exp Date + Type */}
+                  <div className="grid grid-cols-4 gap-3">
+                    <div>
+                      <label className={lc}>Size</label>
+                      <input className={ic} value={nowSize} onChange={e => setNowSize(e.target.value)} placeholder="e.g., 11.5" />
+                    </div>
+                    <div>
+                      <label className={lc}>Unit</label>
+                      <SearchSelect value={nowUnitCd} displayValue={nowUnitName}
+                        fetchOptions={searchUnits}
+                        onSelect={(val, label) => { setNowUnitCd(val || ""); setNowUnitName(label || ""); }}
+                        placeholder="oz, lb, ea..." />
+                    </div>
+                    <div>
+                      <label className={lc}>Expiration Date</label>
+                      <input type="date" className={ic} value={expDate} onChange={e => setExpDate(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className={lc}>Type</label>
+                      <select className={ic} value={productType} onChange={e => setProductType(e.target.value)}>
+                        <option value="dry">Dry</option>
+                        <option value="cooler">Cooler</option>
+                        <option value="freezer">Freezer</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Units / Case + Case Cost + WH Location */}
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className={lc}>Units / Case</label>
+                      <input type="number" className={ic} value={caseSize} onChange={e => setCaseSize(e.target.value)} placeholder="e.g., 12" />
+                    </div>
+                    <div>
+                      <label className={lc}>Case Cost</label>
+                      <div className="relative">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400 text-sm">$</span>
+                        <input type="number" step="0.01" className={`${ic} pl-7`}
+                          value={nowCaseCost} onChange={e => setNowCaseCost(e.target.value)} placeholder="0.00" />
+                      </div>
+                    </div>
+                    <div>
+                      <label className={lc}>Warehouse Location</label>
+                      <SearchSelect value={location} displayValue={location}
+                        fetchOptions={searchLocations}
+                        onSelect={(v) => setLocation(v || "")}
+                        placeholder="Type or select location..." />
+                    </div>
+                  </div>
+
+                  {/* Notes */}
+                  <div>
+                    <label className={lc}>Notes</label>
+                    <input className={ic} value={notes} onChange={e => setNotes(e.target.value)}
+                      placeholder="Optional..." />
+                  </div>
+
+                  <div className="flex gap-2 pt-1">
+                    <button onClick={saveNow} disabled={saving || !nowName.trim()}
+                      className="px-5 py-2 bg-amber-600 text-white rounded-lg text-sm font-bold hover:bg-amber-700 disabled:opacity-50">
+                      {saving ? "Adding..." : "Add Item"}
+                    </button>
+                    <button onClick={resetForm} className="px-3 py-2 text-sm text-stone-500 hover:text-stone-700">Skip</button>
+                  </div>
+                </>
+              )}
             </div>
           )}
 

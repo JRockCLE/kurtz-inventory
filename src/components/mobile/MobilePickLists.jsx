@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { qry, SB_URL, SB_KEY, fetchOrderTypes } from "../../lib/hooks";
+import { qry, SB_URL, SB_KEY } from "../../lib/hooks";
 import { fmtDate, compareLocation } from "../../lib/helpers";
 
 // ─── Mobile — View Pick Lists ─────────────────────────────────────────
@@ -21,28 +21,21 @@ const TYPE_BADGE = {
 
 export default function MobilePickLists() {
   const [orders, setOrders] = useState([]);
-  const [typeMap, setTypeMap] = useState({});
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
   const load = useCallback(() => {
     setLoading(true);
+    // product_type_summary is denormalized onto store_orders via trigger
+    // (migration 0015). Rendering badges needs zero extra queries now.
     qry("store_orders", {
-      select: "id,status,created_at,picked_at,notes",
+      select: "id,status,created_at,picked_at,notes,product_type_summary",
       filters: "status=neq.draft",
       order: "created_at.desc",
       limit: 500,
     }).then(rows => {
-      const list = rows || [];
-      setOrders(list);
-      if (list.length) {
-        fetchOrderTypes(list.map(o => o.id))
-          .then(setTypeMap)
-          .catch(() => setTypeMap({}));
-      } else {
-        setTypeMap({});
-      }
+      setOrders(rows || []);
     }).catch(() => setOrders([])).finally(() => setLoading(false));
   }, []);
   useEffect(() => { load(); }, [load, refreshTick]);
@@ -63,7 +56,7 @@ export default function MobilePickLists() {
           <div className="divide-y divide-stone-100">
             {orders.map(o => {
               const style = STATUS_STYLES[o.status] || STATUS_STYLES.submitted;
-              const tb = typeMap[o.id] ? TYPE_BADGE[typeMap[o.id]] : null;
+              const tb = o.product_type_summary ? TYPE_BADGE[o.product_type_summary] : null;
               return (
                 <button key={o.id} onClick={() => setSelectedId(o.id)}
                   className="w-full text-left px-3 py-3 active:bg-amber-50 flex items-center gap-3">

@@ -1,8 +1,15 @@
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useCallback, useLayoutEffect } from "react";
 import { qry, searchVendors, searchDepts, searchCategories, searchSubCategories, searchUnits, searchLocations, searchStockRoomLocations, uploadPhoto, addItemLocation, getItemLocations, removeItemLocation, addItemStoreLocation, getItemStoreLocations, removeItemStoreLocation, countItemOrderRefs, SB_URL, SB_KEY } from "../lib/hooks";
 import { imgUrl } from "../lib/helpers";
 import SearchSelect from "./SearchSelect";
 const sbH = (schema = "posbe") => ({ apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, "Accept-Profile": schema, "Content-Profile": schema, "Content-Type": "application/json" });
+
+const fmtDateTime = (iso) => {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "—";
+  return `${d.getMonth() + 1}/${d.getDate()}/${String(d.getFullYear()).slice(2)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
 
 async function checkUpcExists(upc) {
   if (!upc || upc.length < 3) return null;
@@ -99,8 +106,26 @@ function normalizeItem(item, vendorMap, deptMap, catMap) {
   };
 }
 
-export default function ItemModal({ item, categories, depts, vendors, units, onSave, onClose, onDelete }) {
+export default function ItemModal({ item, categories, depts, vendors, units, onSave, onClose, onDelete, onPrev, onNext }) {
   const barcodeRef = useRef(null);
+  const modalRef = useRef(null);
+  // Horizontal bounds of the modal in viewport coords — used to pin the
+  // prev/next arrows to the modal's edges without having them scroll
+  // with the modal content. Updated on resize + whenever the modal's
+  // size changes (e.g. content growth triggering a scrollbar).
+  const [modalBounds, setModalBounds] = useState(null);
+  useLayoutEffect(() => {
+    if (!modalRef.current) return;
+    const update = () => {
+      const r = modalRef.current?.getBoundingClientRect();
+      if (r) setModalBounds({ left: r.left, right: r.right });
+    };
+    update();
+    window.addEventListener("resize", update);
+    const ro = new ResizeObserver(update);
+    ro.observe(modalRef.current);
+    return () => { window.removeEventListener("resize", update); ro.disconnect(); };
+  }, []);
 
   const vendorMap = Object.fromEntries((vendors || []).map(v => [v.Vendor_ID, v.Vendor_Name_TX]));
   const deptMap = Object.fromEntries((depts || []).map(d => [d.Dept_ID, d.Name_TX]));
@@ -147,6 +172,119 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const panRef = useRef(null);
+  // Photo editing state — always-visible controls in the lightbox
+  const [editRot, setEditRot] = useState(0);        // 0/90/180/270
+  const [editStraight, setEditStraight] = useState(0);
+  const [editCrop, setEditCrop] = useState(null);   // { x,y,w,h } 0..1 fractions of displayed img
+  const [editCropActive, setEditCropActive] = useState(false);
+  const [editSaving, setEditSaving] = useState(false);
+  const editDirty = editRot !== 0 || editStraight !== 0 || !!editCrop;
+  const imgElRef = useRef(null);
+
+  // Reset edits when navigating to a different photo or closing.
+  useEffect(() => {
+    setEditRot(0); setEditStraight(0); setEditCrop(null); setEditCropActive(false);
+    setZoom(1); setPan({ x: 0, y: 0 });
+  }, [lightbox?.idx]);
+
+  // Commit pending rotate / straighten / crop edits: render to canvas at
+  // full source resolution, upload the new JPEG, swap the URL in place.
+  const saveLightboxEdits = async () => {
+    if (!lightbox || editSaving) return;
+    const url = photos[lightbox.idx];
+    if (!url) return;
+    setEditSaving(true);
+    try {
+      // Fetch the image fresh via fetch() to guarantee CORS-clean bytes.
+      // Using the <img> ref directly can hit a browser cache entry that
+      // was loaded without CORS headers, which taints the canvas and
+      // makes toBlob return null.
+      const res = await fetch(url, { mode: "cors", cache: "reload" });
+      if (!res.ok) throw new Error(`Image fetch failed: ${res.status}`);
+      const blobIn = await res.blob();
+      const bitmap = await createImageBitmap(blobIn);
+      const naturalWidth = bitmap.width;
+      const naturalHeight = bitmap.height;
+
+      const rot = ((editRot % 360) + 360) % 360;
+      const swap = rot === 90 || rot === 270;
+      const fullW = swap ? naturalHeight : naturalWidth;
+      const fullH = swap ? naturalWidth  : naturalHeight;
+
+      const outCanvas = document.createElement("canvas");
+      outCanvas.width  = fullW;
+      outCanvas.height = fullH;
+      const ctx = outCanvas.getContext("2d");
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, fullW, fullH);
+      ctx.save();
+      ctx.translate(fullW / 2, fullH / 2);
+      ctx.rotate(((editRot + editStraight) * Math.PI) / 180);
+      ctx.drawImage(bitmap, -naturalWidth / 2, -naturalHeight / 2);
+      ctx.restore();
+      bitmap.close?.();
+
+      let finalCanvas = outCanvas;
+      if (editCrop && editCrop.w > 0 && editCrop.h > 0) {
+        const sx = Math.round(editCrop.x * fullW);
+        const sy = Math.round(editCrop.y * fullH);
+        const sw = Math.max(1, Math.round(editCrop.w * fullW));
+        const sh = Math.max(1, Math.round(editCrop.h * fullH));
+        const c = document.createElement("canvas");
+        c.width = sw; c.height = sh;
+        c.getContext("2d").drawImage(outCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+        finalCanvas = c;
+      }
+
+      const blob = await new Promise(res => finalCanvas.toBlob(b => res(b), "image/jpeg", 0.88));
+      if (!blob) throw new Error("Could not encode image — browser blocked canvas read (likely a CORS issue on the source image)");
+      const file = new File([blob], `edit-${Date.now()}.jpg`, { type: "image/jpeg" });
+      const newUrl = await uploadPhoto(file, normalized.upc || "item");
+
+      // Replace the edited URL in place; also move default_photo if the
+      // edited one was the primary.
+      const nextPhotos = photos.includes(url)
+        ? photos.map(u => u === url ? newUrl : u)
+        : [...photos, newUrl];
+      const nextDefault = defaultPhoto === url ? newUrl : (defaultPhoto || newUrl);
+
+      if (!isEdit || !normalized.localId) {
+        throw new Error("Can't save: this item doesn't exist yet. Save the new item first.");
+      }
+
+      const result = await qry("local_items", {
+        update: { photos: nextPhotos, default_photo: nextDefault, updated_at: new Date().toISOString() },
+        match: { id: normalized.localId },
+      });
+      // Prefer: return=representation (set in hooks.sbH) — expect an
+      // array back. Empty = row didn't match, surface it loudly.
+      if (Array.isArray(result) && result.length === 0) {
+        throw new Error(`No row updated (id=${normalized.localId}). Changes were not saved.`);
+      }
+
+      // Fully decode the new image at the exact URL the <img> will use
+      // before swapping state. Combined with a key={url} on the img so
+      // React mounts a fresh element rather than reusing the old one,
+      // this eliminates any flash of old-image-with-reset-transform.
+      try {
+        const preload = new Image();
+        preload.src = imgUrl(newUrl, { width: 1600 });
+        if (preload.decode) {
+          await preload.decode();
+        } else {
+          await new Promise((res) => { preload.onload = res; preload.onerror = res; });
+        }
+      } catch { /* decode can throw on error; proceed anyway */ }
+
+      setPhotos(nextPhotos);
+      setDefaultPhoto(nextDefault);
+      setEditRot(0); setEditStraight(0); setEditCrop(null); setEditCropActive(false);
+    } catch (err) {
+      console.error("Lightbox save failed:", err);
+      alert("Could not save edits: " + err.message);
+    }
+    setEditSaving(false);
+  };
 
   const handlePhotoUpload = (e) => {
     const files = Array.from(e.target.files || []);
@@ -155,9 +293,40 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
     e.target.value = "";
   };
 
-  const removeExistingPhoto = (url) => {
-    setPhotos(prev => prev.filter(u => u !== url));
-    if (defaultPhoto === url) setDefaultPhoto(photos.find(u => u !== url) || null);
+  // Hard-delete a photo: confirm, remove the file from Supabase Storage,
+  // drop it from local_items.photos (and demote default if needed), then
+  // update local component state so the UI reflects it immediately.
+  const removeExistingPhoto = async (url) => {
+    if (!confirm("Delete this photo? This will permanently remove the file and can't be undone.")) return;
+
+    try {
+      // Pull the storage path out of the public URL:
+      //   .../storage/v1/object/public/product-photos/<path>
+      const marker = "/storage/v1/object/public/product-photos/";
+      const idx = url.indexOf(marker);
+      if (idx >= 0) {
+        const path = url.slice(idx + marker.length).split("?")[0];
+        await fetch(`${SB_URL}/storage/v1/object/product-photos/${path}`, {
+          method: "DELETE",
+          headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` },
+        });
+      }
+
+      const nextPhotos = photos.filter(u => u !== url);
+      const nextDefault = defaultPhoto === url ? (nextPhotos[0] || null) : defaultPhoto;
+
+      if (isEdit && normalized.localId) {
+        await qry("local_items", {
+          update: { photos: nextPhotos, default_photo: nextDefault, updated_at: new Date().toISOString() },
+          match: { id: normalized.localId },
+        });
+      }
+
+      setPhotos(nextPhotos);
+      setDefaultPhoto(nextDefault);
+    } catch (err) {
+      alert("Could not delete photo: " + err.message);
+    }
   };
 
   const removeNewPhoto = (idx) => {
@@ -181,6 +350,59 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
   useEffect(() => {
     if (!isEdit && barcodeRef.current) setTimeout(() => barcodeRef.current?.focus(), 100);
   }, [isEdit]);
+
+  // Re-sync form state when the modal navigates to a different item via
+  // the prev/next arrows. useState only captures the initial prop, so
+  // without this the form keeps showing the previous item's data.
+  useEffect(() => {
+    setF({
+      upc: normalized.upc,
+      mfg_id: normalized.mfg_id,
+      mfg_name: normalized.mfg_name,
+      name: normalized.name,
+      size: normalized.size,
+      unit_cd: normalized.ref_unit_cd || "",
+      unit_name: normalized.ref_unit_cd ? (unitMap[String(normalized.ref_unit_cd)] || "") : "",
+      expiration_date: normalized.expDate ? new Date(normalized.expDate).toISOString().slice(0, 10) : "",
+      dept_id: normalized.dept_id,
+      dept_name: normalized.dept_name,
+      category_id: normalized.category_id,
+      category_name: normalized.category_name,
+      sub_category_id: normalized.sub_category_id || "",
+      sub_category_name: "",
+      retail_price: normalized.price,
+      case_cost: normalized.cost && normalized.case_size ? (parseFloat(normalized.cost) * parseInt(normalized.case_size)).toFixed(2) : (normalized.cost || ""),
+      case_size: normalized.case_size || "",
+      cases_on_hand: normalized.cases_on_hand || 0,
+      warehouse_location: normalized.warehouse_location || "",
+      store_location: normalized.store_location || "",
+      notes: normalized.notes || "",
+      product_type: normalized.product_type || "dry",
+      wholesale_markup_pct: item?.wholesale_markup_pct != null ? String(item.wholesale_markup_pct) : "",
+      wholesale_case_price: item?.wholesale_case_price != null ? String(item.wholesale_case_price) : "",
+      wholesale_unit_price: item?.wholesale_unit_price != null ? String(item.wholesale_unit_price) : "",
+    });
+    setPhotos(item?.photos || []);
+    setDefaultPhoto(item?.default_photo || null);
+    setNewPhotos([]);
+    setUpcMatch(null);
+    setUpcChecked(!!item && !!normalized.localId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item?.id]);
+
+  // Arrow keys navigate between items when the modal is open. Skip while
+  // the user is typing in a form field so we don't hijack cursor moves.
+  useEffect(() => {
+    if (!onPrev && !onNext) return;
+    const onKey = (e) => {
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft"  && onPrev) { e.preventDefault(); onPrev(); }
+      if (e.key === "ArrowRight" && onNext) { e.preventDefault(); onNext(); }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onPrev, onNext]);
 
   const set = (k, v) => setF(prev => ({ ...prev, [k]: v }));
 
@@ -414,10 +636,49 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
 
   return (
     <div className="fixed inset-0 bg-black/50 z-50 flex items-start justify-center pt-6 px-4 overflow-y-auto">
-      <div className="bg-white rounded-xl shadow-2xl w-full max-w-2xl mb-8">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-stone-200">
-          <h2 className="text-lg font-bold text-stone-800">{isEdit ? "Edit Item" : "Add New Item"}</h2>
-          <button onClick={onClose} className="text-stone-400 hover:text-stone-600 text-2xl leading-none">&times;</button>
+      {/* Prev / next item nav. position:fixed pinned to the viewport,
+          with horizontal position measured directly off the modal ref so
+          scrollbar offset doesn't throw off the alignment. Arrows stay
+          put as the modal scrolls. Keyboard (← / →) also works. */}
+      {onPrev && modalBounds && (
+        <button type="button" onClick={onPrev}
+          aria-label="Previous item"
+          title="Previous item (←)"
+          className="hidden md:flex fixed top-1/2 -translate-y-1/2 z-[60] w-9 h-14 items-center justify-center rounded-lg bg-stone-900/70 hover:bg-stone-900/90 text-white/90 hover:text-white backdrop-blur-sm transition-colors"
+          style={{ left: `${modalBounds.left - 48}px` }}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+        </button>
+      )}
+      {onNext && modalBounds && (
+        <button type="button" onClick={onNext}
+          aria-label="Next item"
+          title="Next item (→)"
+          className="hidden md:flex fixed top-1/2 -translate-y-1/2 z-[60] w-9 h-14 items-center justify-center rounded-lg bg-stone-900/70 hover:bg-stone-900/90 text-white/90 hover:text-white backdrop-blur-sm transition-colors"
+          style={{ left: `${modalBounds.right + 12}px` }}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="9 18 15 12 9 6" />
+          </svg>
+        </button>
+      )}
+
+      <div ref={modalRef} className="bg-white rounded-xl shadow-2xl w-full max-w-2xl mb-8">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-stone-200 gap-3">
+          <div className="min-w-0 flex items-baseline gap-3">
+            <h2 className="text-lg font-bold text-stone-800 shrink-0">{isEdit ? "Edit Item" : "Add New Item"}</h2>
+            {isEdit && (item?.created_at || item?.updated_at) && (
+              <div className="text-[11px] text-stone-400 flex items-center gap-3 flex-wrap">
+                {item.created_at && (
+                  <span>Created <span className="text-stone-600 font-medium">{fmtDateTime(item.created_at)}</span></span>
+                )}
+                {item.updated_at && (
+                  <span>Modified <span className="text-stone-600 font-medium">{fmtDateTime(item.updated_at)}</span></span>
+                )}
+              </div>
+            )}
+          </div>
+          <button onClick={onClose} className="shrink-0 text-stone-400 hover:text-stone-600 text-2xl leading-none">&times;</button>
         </div>
 
         <div className="p-5 space-y-0">
@@ -454,7 +715,13 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
                 </div>
               </div>
             )}
-            {!noBarcode && upcChecked && !upcMatch && f.upc.length >= 6 && <div className="mt-1 text-xs text-green-600 font-medium">Barcode is available</div>}
+            {/* Always-rendered status line so the Product Photos section
+                below doesn't shift when the status appears/disappears. */}
+            <div className="mt-1 text-xs font-medium h-4">
+              {!noBarcode && upcChecked && !upcMatch && f.upc.length >= 6 && (
+                <span className="text-green-600">Barcode is available</span>
+              )}
+            </div>
           </div>
 
           {/* ─── PHOTOS ─── */}
@@ -471,8 +738,12 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
                     <div className="absolute bottom-0 inset-x-0 bg-amber-500 text-white text-[9px] text-center font-bold py-0.5">DEFAULT</div>
                   )}
                   <button onClick={e => { e.stopPropagation(); removeExistingPhoto(url); }}
-                    className="absolute top-0.5 right-0.5 w-5 h-5 bg-black/60 text-white rounded-full text-xs flex items-center justify-center hover:bg-red-600">
-                    x
+                    aria-label="Delete photo"
+                    className="absolute top-0.5 right-0.5 w-5 h-5 bg-black/60 text-white rounded-full flex items-center justify-center hover:bg-red-600">
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round">
+                      <line x1="6" y1="6" x2="18" y2="18" />
+                      <line x1="18" y1="6" x2="6" y2="18" />
+                    </svg>
                   </button>
                 </div>
               ))}
@@ -481,8 +752,12 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
                   <img src={p.preview} alt="" className="w-full h-full object-cover" />
                   <div className="absolute bottom-0 inset-x-0 bg-blue-500 text-white text-[9px] text-center font-bold py-0.5">NEW</div>
                   <button onClick={() => removeNewPhoto(i)}
-                    className="absolute top-0.5 right-0.5 w-5 h-5 bg-black/60 text-white rounded-full text-xs flex items-center justify-center hover:bg-red-600">
-                    x
+                    aria-label="Remove photo"
+                    className="absolute top-0.5 right-0.5 w-5 h-5 bg-black/60 text-white rounded-full flex items-center justify-center hover:bg-red-600">
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round">
+                      <line x1="6" y1="6" x2="18" y2="18" />
+                      <line x1="18" y1="6" x2="6" y2="18" />
+                    </svg>
                   </button>
                 </div>
               ))}
@@ -493,9 +768,13 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
               </button>
             </div>
             <input ref={photoInputRef2} type="file" accept="image/*" capture="environment" multiple className="hidden" onChange={handlePhotoUpload} />
-            {photos.length === 0 && newPhotos.length === 0 && (
-              <p className="text-xs text-stone-400 mt-2">No photos yet. Click + to add.</p>
-            )}
+            {/* Reserve the line so switching from empty to populated
+                doesn't shove the rest of the modal down. */}
+            <p className={`text-xs mt-2 ${photos.length === 0 && newPhotos.length === 0 ? "text-stone-400" : "text-stone-300"}`}>
+              {photos.length === 0 && newPhotos.length === 0
+                ? "No photos yet. Click + to add."
+                : `${photos.length + newPhotos.length} photo${photos.length + newPhotos.length === 1 ? "" : "s"}. Double-click a photo to set as default.`}
+            </p>
           </div>
 
           {/* ─── PRODUCT INFO ─── */}
@@ -743,9 +1022,10 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
       {/* ─── Photo Lightbox ─── */}
       {lightbox && photos[lightbox.idx] && (
         <div className="fixed inset-0 z-[100] bg-black/85 flex flex-col" onClick={() => setLightbox(null)}>
-          <div className="flex items-center justify-between px-4 py-2">
-            <span className="text-white/70 text-sm">{lightbox.idx + 1} / {photos.length}</span>
-            <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between gap-3 px-4 py-2" onClick={e => e.stopPropagation()}>
+            <span className="text-white/70 text-sm shrink-0">{lightbox.idx + 1} / {photos.length}</span>
+            <div className="flex items-center gap-2 flex-wrap justify-end">
+              {/* Zoom */}
               <button onClick={e => { e.stopPropagation(); setZoom(z => Math.max(1, z - 0.5)); }}
                 className="w-7 h-7 bg-white/10 hover:bg-white/20 rounded text-white text-sm font-bold">−</button>
               <span className="text-white/70 text-xs w-10 text-center">{Math.round(zoom * 100)}%</span>
@@ -753,9 +1033,54 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
                 className="w-7 h-7 bg-white/10 hover:bg-white/20 rounded text-white text-sm font-bold">+</button>
               <button onClick={e => { e.stopPropagation(); setZoom(1); setPan({ x: 0, y: 0 }); }}
                 className="px-2 h-7 bg-white/10 hover:bg-white/20 rounded text-white text-[10px] font-medium">Reset</button>
+
+              <span className="w-px h-6 bg-white/20" />
+
+              {/* Editing tools */}
+              <button onClick={() => { setEditRot(r => (r - 90 + 360) % 360); setEditCrop(null); }}
+                title="Rotate left 90°"
+                className="w-7 h-7 bg-white/10 hover:bg-white/20 rounded flex items-center justify-center text-white">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="1 4 1 10 7 10" /><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" /></svg>
+              </button>
+              <button onClick={() => { setEditRot(r => (r + 90) % 360); setEditCrop(null); }}
+                title="Rotate right 90°"
+                className="w-7 h-7 bg-white/10 hover:bg-white/20 rounded flex items-center justify-center text-white">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 4 23 10 17 10" /><path d="M20.49 15a9 9 0 1 1-2.13-9.36L23 10" /></svg>
+              </button>
+              <div className="flex items-center gap-1.5 px-2 h-7 bg-white/10 rounded" title="Straighten">
+                <span className="text-[10px] text-white/60 uppercase tracking-wider">Str</span>
+                <input type="range" min={-15} max={15} step={0.5}
+                  value={editStraight}
+                  onChange={e => setEditStraight(parseFloat(e.target.value))}
+                  className="w-20 accent-amber-500" />
+                <span className="text-[10px] text-white/70 tabular-nums font-mono w-8 text-right">{editStraight.toFixed(1)}°</span>
+              </div>
+              <button onClick={() => {
+                  setEditCropActive(a => {
+                    const next = !a;
+                    if (next && !editCrop) setEditCrop({ x: 0.1, y: 0.1, w: 0.8, h: 0.8 });
+                    return next;
+                  });
+                }}
+                title="Crop"
+                className={`w-7 h-7 rounded flex items-center justify-center ${
+                  editCropActive ? "bg-amber-500 text-white" : "bg-white/10 hover:bg-white/20 text-white"
+                }`}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 2v14a2 2 0 0 0 2 2h14" /><path d="M18 22V8a2 2 0 0 0-2-2H2" /></svg>
+              </button>
+
+              <span className="w-px h-6 bg-white/20" />
+
               <button onClick={e => { e.stopPropagation(); setDefaultPhoto(photos[lightbox.idx]); }}
                 className={`px-2 h-7 rounded text-[10px] font-bold ${defaultPhoto === photos[lightbox.idx] ? "bg-amber-500 text-white" : "bg-white/10 hover:bg-white/20 text-white"}`}>
                 {defaultPhoto === photos[lightbox.idx] ? "Default" : "Set Default"}
+              </button>
+              {/* Always rendered so the rest of the toolbar never shifts.
+                  Dimmed when there are no pending edits. */}
+              <button onClick={saveLightboxEdits}
+                disabled={!editDirty || editSaving}
+                className="px-2 h-7 bg-green-600 hover:bg-green-700 rounded text-white text-[10px] font-bold disabled:bg-white/10 disabled:text-white/40 disabled:cursor-default">
+                {editSaving ? "Saving…" : "Save Edits"}
               </button>
               <button onClick={() => setLightbox(null)}
                 className="w-7 h-7 bg-white/10 hover:bg-white/20 rounded-full flex items-center justify-center text-white text-sm ml-2">×</button>
@@ -769,9 +1094,22 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
             onMouseUp={() => { panRef.current = null; }}
             onMouseLeave={() => { panRef.current = null; }}
             style={{ cursor: zoom > 1 ? (panRef.current ? "grabbing" : "grab") : "default" }}>
-            <img src={imgUrl(photos[lightbox.idx], { width: 1600 })} alt="" draggable={false}
+            <img ref={imgElRef}
+              key={photos[lightbox.idx]}
+              src={imgUrl(photos[lightbox.idx], { width: 1600 })}
+              alt="" draggable={false} crossOrigin="anonymous"
               className="max-w-full max-h-full object-contain select-none pointer-events-none"
-              style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`, transition: panRef.current ? "none" : "transform 0.1s" }} />
+              style={{
+                transform: `translate(${pan.x}px, ${pan.y}px) rotate(${editRot + editStraight}deg) scale(${zoom})`,
+                transition: panRef.current ? "none" : "transform 0.1s",
+              }} />
+            {/* Crop overlay — only visible when crop tool is active */}
+            {editCropActive && editCrop && imgElRef.current && (
+              <DesktopCropOverlay
+                img={imgElRef.current}
+                crop={editCrop}
+                onChange={setEditCrop} />
+            )}
             {lightbox.idx > 0 && zoom === 1 && (
               <button onClick={e => { e.stopPropagation(); setLightbox({ idx: lightbox.idx - 1 }); setZoom(1); setPan({ x: 0, y: 0 }); }}
                 className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 bg-white/15 hover:bg-white/30 rounded-full flex items-center justify-center text-white text-xl font-bold">‹</button>
@@ -1165,6 +1503,98 @@ function AddLocationModal({ ic, lc, onClose }) {
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+// ─── DesktopCropOverlay ───────────────────────────────────────────────
+// Draws a draggable crop rectangle on top of the lightbox image. Values
+// in `crop` are fractions (0..1) of the source image; the overlay maps
+// them to the displayed img's current client rect so the handles stay
+// aligned with the visible image regardless of zoom/pan/rotation.
+
+function DesktopCropOverlay({ img, crop, onChange }) {
+  const [drag, setDrag] = useState(null);
+  const [rect, setRect] = useState(() => img.getBoundingClientRect());
+
+  useEffect(() => {
+    const update = () => setRect(img.getBoundingClientRect());
+    update();
+    window.addEventListener("resize", update);
+    const t = setInterval(update, 100);  // img transform changes — poll cheaply
+    return () => { window.removeEventListener("resize", update); clearInterval(t); };
+  }, [img]);
+
+  const beginDrag = (mode) => (e) => {
+    e.preventDefault(); e.stopPropagation();
+    setDrag({ mode, startX: e.clientX, startY: e.clientY, startCrop: { ...crop } });
+  };
+
+  useEffect(() => {
+    if (!drag) return;
+    const onMove = (e) => {
+      const dx = (e.clientX - drag.startX) / rect.width;
+      const dy = (e.clientY - drag.startY) / rect.height;
+      const c = { ...drag.startCrop };
+      const min = 0.05;
+      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      if (drag.mode === "move") {
+        c.x = clamp(c.x + dx, 0, 1 - c.w);
+        c.y = clamp(c.y + dy, 0, 1 - c.h);
+      } else {
+        if (drag.mode.includes("w")) { const r = c.x + c.w; const n = clamp(c.x + dx, 0, r - min); c.w = r - n; c.x = n; }
+        if (drag.mode.includes("e")) { c.w = clamp(c.w + dx, min, 1 - c.x); }
+        if (drag.mode.includes("n")) { const b = c.y + c.h; const n = clamp(c.y + dy, 0, b - min); c.h = b - n; c.y = n; }
+        if (drag.mode.includes("s")) { c.h = clamp(c.h + dy, min, 1 - c.y); }
+      }
+      onChange(c);
+    };
+    const onUp = () => setDrag(null);
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", onUp);
+    return () => {
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+    };
+  }, [drag, rect.width, rect.height, onChange]);
+
+  const x = rect.left + crop.x * rect.width;
+  const y = rect.top  + crop.y * rect.height;
+  const w = crop.w * rect.width;
+  const h = crop.h * rect.height;
+
+  const handles = [
+    { mode: "nw", left: x,          top: y,          cursor: "nwse-resize" },
+    { mode: "n",  left: x + w / 2,  top: y,          cursor: "ns-resize"   },
+    { mode: "ne", left: x + w,      top: y,          cursor: "nesw-resize" },
+    { mode: "e",  left: x + w,      top: y + h / 2,  cursor: "ew-resize"   },
+    { mode: "se", left: x + w,      top: y + h,      cursor: "nwse-resize" },
+    { mode: "s",  left: x + w / 2,  top: y + h,      cursor: "ns-resize"   },
+    { mode: "sw", left: x,          top: y + h,      cursor: "nesw-resize" },
+    { mode: "w",  left: x,          top: y + h / 2,  cursor: "ew-resize"   },
+  ];
+
+  return (
+    <div className="fixed inset-0 pointer-events-none z-[101]">
+      <div className="absolute inset-0 bg-black/50" style={{
+        clipPath: `polygon(
+          0 0, 100% 0, 100% 100%, 0 100%, 0 0,
+          ${x}px ${y}px,
+          ${x}px ${y + h}px,
+          ${x + w}px ${y + h}px,
+          ${x + w}px ${y}px,
+          ${x}px ${y}px
+        )`,
+      }} />
+      <div className="absolute border-2 border-white pointer-events-auto cursor-move"
+        style={{ left: x, top: y, width: w, height: h }}
+        onMouseDown={beginDrag("move")} />
+      {handles.map(h => (
+        <div key={h.mode}
+          onMouseDown={beginDrag(h.mode)}
+          className="absolute w-3 h-3 bg-white border-2 border-stone-800 pointer-events-auto"
+          style={{ left: h.left - 6, top: h.top - 6, cursor: h.cursor }} />
+      ))}
     </div>
   );
 }

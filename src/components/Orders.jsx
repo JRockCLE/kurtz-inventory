@@ -1,6 +1,3 @@
-import { useState, useEffect } from "react";
-import { fetchOrderTypes } from "../lib/hooks";
-
 const TYPE_BADGE = {
   dry: { label: "Dry", cls: "bg-amber-100 text-amber-800" },
   cooler: { label: "Cooler", cls: "bg-blue-100 text-blue-800" },
@@ -17,17 +14,6 @@ export default function Orders({ orders, loading, onSelect }) {
   const statusLabels = { submitted: "Needs Picked", picking: "In Progress", completed: "Completed" };
   const statusEmoji = { submitted: "📋", picking: "📦", completed: "✅" };
 
-  const [typeMap, setTypeMap] = useState({});
-
-  useEffect(() => {
-    if (!orders.length) { setTypeMap({}); return; }
-    let cancelled = false;
-    fetchOrderTypes(orders.map(o => o.id))
-      .then(s => { if (!cancelled) setTypeMap(s); })
-      .catch(() => { if (!cancelled) setTypeMap({}); });
-    return () => { cancelled = true; };
-  }, [orders]);
-
   return (
     <div className="h-full overflow-auto bg-stone-50">
       {loading && orders.length === 0 ? (
@@ -41,7 +27,7 @@ export default function Orders({ orders, loading, onSelect }) {
       ) : (
         <div className="divide-y divide-stone-200">
           {orders.map(o => {
-            const tb = typeMap[o.id] ? TYPE_BADGE[typeMap[o.id]] : null;
+            const tb = o.product_type_summary ? TYPE_BADGE[o.product_type_summary] : null;
             return (
               <button
                 key={o.id}
