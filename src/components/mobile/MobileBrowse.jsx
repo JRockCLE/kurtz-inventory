@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect } from "react";
-import { useLocalItems, checkBarcodeInSystem } from "../../lib/hooks";
-import { fmt$ } from "../../lib/helpers";
+import { useLocalItems, checkBarcodeInSystem, qry } from "../../lib/hooks";
+import { fmt$, fmtDate, prefixColorClass } from "../../lib/helpers";
 import MobileItemEdit from "./MobileItemEdit";
 
 // ─── Mobile — Browse Items ────────────────────────────────────────────
@@ -37,6 +37,64 @@ export default function MobileBrowse() {
     search, page, productType, sortBy: sort.sortBy, sortDir: sort.sortDir,
   });
   const totalPages = Math.ceil(total / pageSize);
+
+  // Units (code → abbreviation). Fetched once.
+  const [unitMap, setUnitMap] = useState({});
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const rows = await qry("Ref_Units", {
+          schema: "posbe",
+          select: "Unit_ID,Unit_Name_TX",
+          filters: "Activ_YN=eq.Y",
+          limit: 500,
+        });
+        if (!cancelled) {
+          setUnitMap(Object.fromEntries((rows || []).map(u => [String(u.Unit_ID), u.Unit_Name_TX])));
+        }
+      } catch {}
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  // Per-item location lists for the visible page (WH + SR). Used to show
+  // additional-location badges under the big primary on each card.
+  const [whLocsMap, setWhLocsMap] = useState({}); // itemId → ["C-12A", "C-15B", ...]
+  const [srLocsMap, setSrLocsMap] = useState({});
+  useEffect(() => {
+    let cancelled = false;
+    if (!items.length) { setWhLocsMap({}); setSrLocsMap({}); return; }
+    const ids = items.map(i => i.id).join(",");
+    (async () => {
+      try {
+        const [wh, sr] = await Promise.all([
+          qry("local_item_locations", {
+            select: "local_item_id,location,is_primary,sort_order",
+            filters: `local_item_id=in.(${ids})`,
+            order: "is_primary.desc,sort_order.asc",
+          }),
+          qry("local_item_store_locations", {
+            select: "local_item_id,location,is_primary,sort_order",
+            filters: `local_item_id=in.(${ids})`,
+            order: "is_primary.desc,sort_order.asc",
+          }),
+        ]);
+        if (cancelled) return;
+        const bucket = (rows) => {
+          const m = {};
+          (rows || []).forEach(r => {
+            if (!m[r.local_item_id]) m[r.local_item_id] = [];
+            m[r.local_item_id].push(r.location);
+          });
+          return m;
+        };
+        setWhLocsMap(bucket(wh));
+        setSrLocsMap(bucket(sr));
+      } catch {}
+    })();
+    return () => { cancelled = true; };
+  }, [items]);
 
   const openItem = useCallback(async (row) => {
     if (opening) return;
@@ -128,30 +186,92 @@ export default function MobileBrowse() {
           </div>
         ) : (
           <div className="divide-y divide-stone-100">
-            {items.map(it => (
-              <button key={it.id} onClick={() => openItem(it)}
-                className="w-full text-left px-3 py-2.5 active:bg-amber-50 flex items-center gap-3">
-                {it.default_photo ? (
-                  <img src={it.default_photo} alt="" className="w-11 h-11 object-cover rounded-lg shrink-0" />
-                ) : (
-                  <div className="w-11 h-11 rounded-lg bg-stone-100 shrink-0" />
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-semibold text-stone-800 truncate">{it.name}</div>
-                  <div className="text-[11px] text-stone-500 truncate">
-                    {[it._mfg_name, it.size, it.upc].filter(Boolean).join(" · ")}
+            {items.map(it => {
+              const unit = it.ref_unit_cd ? unitMap[String(it.ref_unit_cd)] : "";
+              const sizeUnit = [it.size, unit].filter(Boolean).join(" ");
+              const whList = whLocsMap[it.id] || (it.warehouse_location ? [it.warehouse_location] : []);
+              const srList = srLocsMap[it.id] || (it.store_location ? [it.store_location] : []);
+              const whPrimary = whList[0];
+              const whAddl = whList.slice(1);
+              const srPrimary = srList[0];
+              const srAddl = srList.slice(1);
+              const cases = it.cases_on_hand || 0;
+              return (
+                <button key={it.id} onClick={() => openItem(it)}
+                  className="w-full text-left px-3 py-3 active:bg-amber-50 flex items-center gap-3">
+                  {it.default_photo ? (
+                    <img src={it.default_photo} alt="" className="w-14 h-14 object-cover rounded-lg shrink-0 border border-stone-200" />
+                  ) : (
+                    <div className="w-14 h-14 rounded-lg bg-stone-100 shrink-0 border border-stone-200" />
+                  )}
+                  {/* Middle: mfg / name / size+exp / price */}
+                  <div className="min-w-0 flex-1">
+                    {it._mfg_name && (
+                      <div className="text-[11px] text-stone-500 truncate">{it._mfg_name}</div>
+                    )}
+                    <div className="text-sm font-bold text-stone-800 leading-tight break-words">{it.name}</div>
+                    <div className="text-[11px] text-stone-500 mt-0.5 flex items-center flex-wrap gap-x-3">
+                      {sizeUnit && <span>{sizeUnit}</span>}
+                      {it.expiration_date && <span>EXP: {fmtDate(it.expiration_date)}</span>}
+                      {it.retail_price != null && (
+                        <span className="text-stone-700 font-semibold tabular-nums">{fmt$(it.retail_price)}</span>
+                      )}
+                    </div>
                   </div>
-                </div>
-                <div className="shrink-0 text-right">
-                  {it.retail_price != null && (
-                    <div className="text-sm font-bold text-stone-700 tabular-nums">{fmt$(it.retail_price)}</div>
-                  )}
-                  {it.warehouse_location && (
-                    <div className="text-[11px] font-mono font-bold text-amber-700">{it.warehouse_location}</div>
-                  )}
-                </div>
-              </button>
-            ))}
+                  {/* Right: WH loc / SR loc / Cases — three big columns.
+                      Each column keeps a fixed min width so columns line
+                      up across rows, but empty cells render nothing.
+                      items-center so each column's whole block (primary
+                      + any additional locations) stays vertically centered
+                      against the card height. */}
+                  <div className="shrink-0 flex items-center gap-3">
+                    <div className="text-center min-w-[2.5rem]">
+                      {whPrimary && (
+                        <>
+                          <div className={`text-xl font-black font-mono leading-none tracking-tight ${prefixColorClass(whPrimary)}`}>
+                            {whPrimary}
+                          </div>
+                          {whAddl.length > 0 && (
+                            <div className="mt-1 flex flex-wrap justify-center gap-x-1 gap-y-0.5">
+                              {whAddl.map((l, i) => (
+                                <span key={l + i} className={`text-[10px] font-mono font-bold ${prefixColorClass(l)} opacity-70`}>
+                                  {l}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                    <div className="text-center min-w-[2rem]">
+                      {srPrimary && (
+                        <>
+                          <div className="text-xl font-black font-mono leading-none tracking-tight text-stone-700">
+                            {srPrimary}
+                          </div>
+                          {srAddl.length > 0 && (
+                            <div className="mt-1 flex flex-wrap justify-center gap-x-1 gap-y-0.5">
+                              {srAddl.map((l, i) => (
+                                <span key={l + i} className="text-[10px] font-mono font-bold text-stone-500 opacity-70">
+                                  {l}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                    <div className="text-center min-w-[2rem]">
+                      {cases > 0 && (
+                        <div className="text-xl font-black tabular-nums leading-none text-stone-800">
+                          {cases}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
