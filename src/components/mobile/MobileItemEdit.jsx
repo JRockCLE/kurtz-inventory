@@ -10,6 +10,7 @@ import {
 import { imgUrl, fmt$, prefixColorClass } from "../../lib/helpers";
 import SearchSelect from "../SearchSelect";
 import LocationConflictModal from "./LocationConflictModal";
+import PhotoLightbox from "./PhotoLightbox";
 
 // ─── MobileItemEdit ───────────────────────────────────────────────────
 // Tabbed mobile form for editing an existing local_items row. Tabs:
@@ -123,9 +124,8 @@ export default function MobileItemEdit({ item, onBack, onReloaded }) {
         )}
         {view === "overview" && !editMode && (
           <button onClick={() => setEditMode(true)}
-            aria-label="Edit"
-            className="shrink-0 w-9 h-9 flex items-center justify-center text-stone-500 active:text-amber-700 active:bg-amber-50 rounded-lg text-base">
-            ✏️
+            className="shrink-0 px-2.5 py-2 text-xs font-semibold text-amber-700 hover:text-amber-900 active:bg-amber-50 rounded-lg">
+            Edit Item
           </button>
         )}
       </div>
@@ -223,6 +223,7 @@ function OverviewView({
   const [srLocs, setSrLocs] = useState([]);
   const [unitName, setUnitName] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [lightbox, setLightbox] = useState(null); // { index } | null
   const fileRef = useRef(null);
 
   // Store locations aren't loaded by checkBarcodeInSystem, so fetch
@@ -342,10 +343,12 @@ function OverviewView({
             className="hidden" onChange={handleAddPhotos} />
           {thumbs.length > 0 ? (
             <div className="bg-white border border-stone-200 rounded-xl p-3 flex items-center gap-2 overflow-x-auto no-scrollbar">
-              {thumbs.map(url => (
-                <div key={url} className="w-20 h-20 rounded-lg overflow-hidden border border-stone-200 shrink-0">
+              {thumbs.map((url, i) => (
+                <button key={url} type="button"
+                  onClick={() => setLightbox({ index: i })}
+                  className="w-20 h-20 rounded-lg overflow-hidden border border-stone-200 shrink-0 active:opacity-80">
                   <img src={imgUrl(url, { width: 200 })} alt="" className="w-full h-full object-cover" />
-                </div>
+                </button>
               ))}
               <button type="button" onClick={() => fileRef.current?.click()}
                 disabled={uploading}
@@ -436,6 +439,12 @@ function OverviewView({
           </button>
         )}
       </div>
+
+      <PhotoLightbox
+        open={!!lightbox}
+        photos={photos}
+        initialIndex={lightbox?.index ?? 0}
+        onClose={() => setLightbox(null)} />
     </div>
   );
 }
@@ -925,6 +934,7 @@ function PhotosTab({ item, reload }) {
   const [photos, setPhotos] = useState(item.photos || []);
   const [defaultPhoto, setDefaultPhoto] = useState(item.default_photo || null);
   const [uploading, setUploading] = useState(false);
+  const [lightbox, setLightbox] = useState(null);  // { index } | null
 
   useEffect(() => {
     setPhotos(item.photos || []);
@@ -978,14 +988,17 @@ function PhotosTab({ item, reload }) {
         className="hidden" onChange={handleAdd} />
 
       <div className="flex flex-wrap gap-2">
-        {photos.map(url => (
+        {photos.map((url, i) => (
           <div key={url}
             className={`relative w-24 h-24 rounded-xl overflow-hidden border-2 ${
               defaultPhoto === url ? "border-amber-500" : "border-stone-200"
             }`}>
-            <img src={imgUrl(url, { width: 200 })} alt="" className="w-full h-full object-cover" />
+            <button type="button" onClick={() => setLightbox({ index: i })}
+              className="absolute inset-0 w-full h-full">
+              <img src={imgUrl(url, { width: 200 })} alt="" className="w-full h-full object-cover" />
+            </button>
             {defaultPhoto === url && (
-              <div className="absolute bottom-0 inset-x-0 bg-amber-500 text-white text-[9px] text-center font-bold py-0.5">DEFAULT</div>
+              <div className="absolute bottom-0 inset-x-0 bg-amber-500 text-white text-[9px] text-center font-bold py-0.5 pointer-events-none">DEFAULT</div>
             )}
             <button onClick={() => handleRemove(url)}
               className="absolute top-1 right-1 w-6 h-6 bg-black/70 text-white rounded-full text-xs flex items-center justify-center">×</button>
@@ -1004,6 +1017,12 @@ function PhotosTab({ item, reload }) {
           <span className="text-[10px] mt-1">{uploading ? "Uploading…" : "Photo"}</span>
         </button>
       </div>
+
+      <PhotoLightbox
+        open={!!lightbox}
+        photos={photos}
+        initialIndex={lightbox?.index ?? 0}
+        onClose={() => setLightbox(null)} />
     </div>
   );
 }

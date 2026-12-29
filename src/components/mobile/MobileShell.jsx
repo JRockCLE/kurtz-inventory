@@ -5,6 +5,7 @@ import MobileWholesale from "./MobileWholesale";
 import MobileBrowse from "./MobileBrowse";
 import MobileWholesaleList from "./MobileWholesaleList";
 import MobilePickLists from "./MobilePickLists";
+import MobileCreatePickList from "./MobileCreatePickList";
 
 // ─── Mobile shell ─────────────────────────────────────────────────────
 // Dashboard-first mobile UI. Lives at `#m` / `#m/<screen>` and
@@ -19,6 +20,7 @@ const TILES = [
   { id: "browse",         label: "Browse Items",            emoji: "📚", desc: "Search, filter, scroll the catalog" },
   { id: "wholesale",      label: "Create Wholesale Order",  emoji: "🧾", desc: "Pick customer, scan items, save" },
   { id: "wholesale-list", label: "View Wholesale Orders",   emoji: "📄", desc: "See saved orders, download invoices" },
+  { id: "create-pick",    label: "Create Pick List",        emoji: "📝", desc: "Scan items to build a pick list" },
   { id: "picks",          label: "View Pick Lists",         emoji: "✅", desc: "Pick store orders from the floor" },
   { id: "count",          label: "Inventory Count",         emoji: "🔢", desc: "Cycle count / recount" },
 ];
@@ -116,8 +118,9 @@ function TaskScreen({ screen, onBack }) {
         {screen === "browse"         && <MobileBrowse />}
         {screen === "wholesale"      && <MobileWholesale />}
         {screen === "wholesale-list" && <MobileWholesaleList />}
+        {screen === "create-pick"    && <MobileCreatePickList />}
         {screen === "picks"          && <MobilePickLists />}
-        {!["receive", "lookup", "browse", "wholesale", "wholesale-list", "picks"].includes(screen) && <Placeholder screen={screen} />}
+        {!["receive", "lookup", "browse", "wholesale", "wholesale-list", "create-pick", "picks"].includes(screen) && <Placeholder screen={screen} />}
       </div>
     </>
   );
