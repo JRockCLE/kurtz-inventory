@@ -343,7 +343,7 @@ export default function Items({ data, onEdit, onAdd, refreshTick = 0 }) {
               {colMenuOpen && (
                 <>
                   <div className="fixed inset-0 z-40" onClick={() => setColMenuOpen(false)} />
-                  <div className="absolute right-0 top-full mt-1 bg-white border border-stone-200 rounded-lg shadow-lg z-50 py-1 min-w-[240px] max-h-[70vh] overflow-auto">
+                  <div className="fixed inset-x-2 top-[72px] md:absolute md:inset-x-auto md:top-full md:right-0 md:mt-1 bg-white border border-stone-200 rounded-xl shadow-xl z-50 py-1 md:w-[260px] max-h-[70vh] overflow-auto">
                     <div className="px-3 py-1.5 text-[10px] font-bold text-stone-400 uppercase flex items-center justify-between">
                       <span>Columns</span>
                       <span className="text-[9px] font-normal normal-case text-stone-300">drag ⋮⋮ to reorder</span>

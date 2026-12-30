@@ -337,6 +337,7 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
   };
 
   const [saving, setSaving] = useState(false);
+  const [savedToast, setSavedToast] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [upcChecking, setUpcChecking] = useState(false);
   const [upcMatch, setUpcMatch] = useState(null);
@@ -561,8 +562,10 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
         default_photo: defPhoto,
         updated_at: new Date().toISOString(),
       };
+      let savedRow = null;
       if (isEdit && normalized.localId) {
-        await qry("local_items", { schema: "public", update: payload, match: { id: normalized.localId } });
+        const rows = await qry("local_items", { schema: "public", update: payload, match: { id: normalized.localId } });
+        savedRow = Array.isArray(rows) ? rows[0] : rows;
       } else {
         // No-barcode items can never go to StoreLIVE (POSBe needs a UPC). Mark them
         // local_only so they don't appear in the sync queue.
@@ -570,6 +573,7 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
         payload.from_posbe = false;
         payload.created_by = "Store";
         const [created] = await qry("local_items", { schema: "public", insert: payload });
+        savedRow = created;
         // Persist any additional locations beyond the primary
         if (created?.id && trimmedDrafts.length) {
           for (let i = 0; i < trimmedDrafts.length; i++) {
@@ -582,7 +586,14 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
           }
         }
       }
-      onSave();
+      // Pass the fresh row + edit flag back to the parent. For edits we
+      // want to stay in the modal (so arrow nav can keep flowing); for
+      // creates we close out.
+      onSave({ item: savedRow, keepOpen: isEdit });
+      if (isEdit) {
+        setSavedToast(true);
+        setTimeout(() => setSavedToast(false), 1500);
+      }
     } catch (err) { alert("Error: " + err.message); }
     setSaving(false);
   };
@@ -636,6 +647,11 @@ export default function ItemModal({ item, categories, depts, vendors, units, onS
 
   return (
     <div className="fixed inset-0 bg-black/50 z-50 flex items-start justify-center pt-6 px-4 overflow-y-auto">
+      {savedToast && (
+        <div className="fixed top-6 left-1/2 -translate-x-1/2 z-[70] bg-green-600 text-white px-5 py-2.5 rounded-lg shadow-lg text-sm font-bold flex items-center gap-2">
+          <span>✓</span><span>Saved</span>
+        </div>
+      )}
       {/* Prev / next item nav. position:fixed pinned to the viewport,
           with horizontal position measured directly off the modal ref so
           scrollbar offset doesn't throw off the alignment. Arrows stay

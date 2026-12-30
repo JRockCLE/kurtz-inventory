@@ -10,8 +10,17 @@ export default function SearchSelect({ value, displayValue, fetchOptions, static
   const [loaded, setLoaded] = useState(false);
   const inputRef = useRef(null);
   const timer = useRef(null);
+  // Flag set by our own onChange handler so the sync-from-props effect
+  // below knows to ignore the round-trip (parent clearing after we
+  // call onSelect(null, "") during typing) instead of overwriting the
+  // user's keystroke with an empty string.
+  const localTyping = useRef(false);
 
-  useEffect(() => { setText(displayValue || ""); setSelectedId(value || null); }, [displayValue, value]);
+  useEffect(() => {
+    if (localTyping.current) { localTyping.current = false; return; }
+    setText(displayValue || "");
+    setSelectedId(value || null);
+  }, [displayValue, value]);
 
   const loadAll = useCallback(() => {
     if (staticOptions) { setAllOpts(staticOptions); setLoaded(true); return Promise.resolve(staticOptions); }
@@ -60,7 +69,13 @@ export default function SearchSelect({ value, displayValue, fetchOptions, static
   return (
     <div className="relative">
       <input ref={inputRef} id={id} type="text" value={text} autoFocus={autoFocus}
-        onChange={e => { const v = e.target.value; setText(v); if (selectedId) { setSelectedId(null); onSelect(null, ""); } doSearch(v); }}
+        onChange={e => {
+          const v = e.target.value;
+          localTyping.current = true;
+          setText(v);
+          if (selectedId) { setSelectedId(null); onSelect(null, ""); }
+          doSearch(v);
+        }}
         onKeyDown={e => {
           if (e.key === "ArrowDown") { e.preventDefault(); setHlIdx(p => Math.min(p + 1, opts.length - 1)); }
           else if (e.key === "ArrowUp") { e.preventDefault(); setHlIdx(p => Math.max(p - 1, -1)); }

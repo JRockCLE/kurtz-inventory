@@ -171,7 +171,26 @@ function DesktopApp() {
     setEditNav({ ...editNav, index: newIdx });
   };
   const handleAddItem  = () => { setEditItem(null); setShowEditModal(true); };
-  const handleEditSave = () => { setShowEditModal(false); setEditItem(null); setItemsRefresh(t => t + 1); data.refresh(); };
+  // keepOpen=true for edits (so arrow-nav can keep flowing); creates
+  // close as before. When the saved row is returned, swap it into
+  // editItem and into the siblings cache so next/prev shows fresh data.
+  const handleEditSave = (result) => {
+    const payload = result || {};
+    const { item: saved, keepOpen } = payload;
+    setItemsRefresh(t => t + 1);
+    if (keepOpen) {
+      if (saved) {
+        setEditItem(saved);
+        setEditNav(nav => nav
+          ? { ...nav, siblings: nav.siblings.map(s => s.id === saved.id ? saved : s) }
+          : nav);
+      }
+      return;
+    }
+    setShowEditModal(false);
+    setEditItem(null);
+    setEditNav(null);
+  };
 
   // Only show the full-screen loader on a true cold start. Subsequent
   // data.refresh() calls (e.g. after saving an item) would otherwise
